@@ -831,7 +831,21 @@ class Handler(BaseHTTPRequestHandler):
             if status != 200:
                 self.send_json(502, {"error": "bridge_unavailable"})
                 return
-            accounts = [{"login_id": row["id"], "name": row.get("name") or platform.title(), "status": (row.get("state") or {}).get("state_event", "UNKNOWN")} for row in data.get("logins", []) if isinstance(row, dict) and isinstance(row.get("id"), str)]
+            logins = data.get("logins") if isinstance(data, dict) else None
+            if not isinstance(logins, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not 0 < len(row["id"]) <= 1024 for row in logins
+            ):
+                self.send_json(502, {"error": "invalid_bridge_response"})
+                return
+            accounts = []
+            for row in logins:
+                state = row.get("state")
+                name = row.get("name")
+                event = state.get("state_event") if isinstance(state, dict) else None
+                accounts.append({"login_id": row["id"],
+                                 "name": name if isinstance(name, str) and name else platform.title(),
+                                 "status": event if isinstance(event, str) else "UNKNOWN"})
             # Reconcile through the trusted authorization service before exposing
             # account choices. The service independently verifies the Matrix token.
             auth_base = os.getenv("MATRIX_LAN_AUTH_URL", "http://authorization:8081").rstrip("/")
@@ -849,8 +863,16 @@ class Handler(BaseHTTPRequestHandler):
             if registry_status != 200:
                 self.send_json(503, {"error": "account_registry_unavailable"})
                 return
-            owned = {row["login_id"] for row in registry.get("accounts", [])
-                     if row.get("bridge") == platform and row.get("owner_mxid") == mxid}
+            rows = registry.get("accounts") if isinstance(registry, dict) else None
+            if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or not isinstance(row.get("login_id"), str)
+                for row in rows
+            ):
+                self.send_json(502, {"error": "invalid_registry_response"})
+                return
+            owned = {row["login_id"] for row in rows
+                     if row.get("bridge") == platform and row.get("owner_mxid") == mxid
+                     and row.get("account_status") != "not_in_inventory"}
             self.send_json(200, {"platform": platform, "accounts": [
                 row for row in accounts if row["login_id"] in owned]})
         except UpstreamError as exc:
