@@ -173,7 +173,43 @@ class Handler(BaseHTTPRequestHandler):
         except (psycopg2.Error, OSError):
             return self.send_json(503, {"error": "backend_unavailable"})
 
+    def list_audit(self):
+        """Read administrative activity without exposing credentials or messages."""
+        from contextlib import closing
+        from urllib.parse import parse_qs
+        try:
+            query = parse_qs(urlsplit(self.path).query)
+            limit = int(query.get("limit", ["100"])[0])
+            if not 1 <= limit <= 500:
+                raise ValueError("Invalid limit")
+            target = query.get("target", [None])[0]
+            if target is not None and (len(target) > 255 or not target.startswith("@")):
+                raise ValueError("Invalid target")
+            with closing(psycopg2.connect(DSN)) as conn:
+                self.superuser(conn)
+                with conn.cursor() as cur:
+                    sql = """SELECT actor_mxid,target_mxid,action,old_role,new_role,created_at
+                             FROM matrix_lan_audit"""
+                    if target is not None:
+                        cur.execute(sql + " WHERE target_mxid=%s ORDER BY created_at DESC LIMIT %s",
+                                    (target, limit))
+                    else:
+                        cur.execute(sql + " ORDER BY created_at DESC LIMIT %s", (limit,))
+                    rows = [{"actor_mxid": actor, "target_mxid": subject,
+                             "action": action, "old_role": old, "new_role": new,
+                             "created_at": created.isoformat()}
+                            for actor, subject, action, old, new, created in cur.fetchall()]
+            return self.send_json(200, {"audit": rows})
+        except PermissionError:
+            return self.send_json(403, {"error": "forbidden"})
+        except ValueError:
+            return self.send_json(400, {"error": "invalid_query"})
+        except (psycopg2.Error, OSError):
+            return self.send_json(503, {"error": "backend_unavailable"})
+
     def do_GET(self):
+        if urlsplit(self.path).path == "/api/admin/audit":
+            return self.list_audit()
         if urlsplit(self.path).path == "/api/admin/bridge-accounts":
             return self.list_bridge_accounts()
         path = urlsplit(self.path).path
