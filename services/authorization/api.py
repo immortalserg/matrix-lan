@@ -98,6 +98,17 @@ def allowed(ip):
         return True
 
 
+# Only adapters with a verified per-user provisioning contract belong here.
+PROVISIONING_PORTS = {"whatsapp": 29318, "telegram": 29317}
+
+
+def provisioning_url(bridge):
+    if bridge not in PROVISIONING_PORTS:
+        raise ValueError("Unsupported provisioning adapter")
+    return os.getenv(bridge.upper() + "_PROVISIONING_URL",
+                     "http://matrix-bridges:" + str(PROVISIONING_PORTS[bridge])).rstrip("/")
+
+
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, data):
         body = json.dumps(data).encode()
@@ -373,9 +384,7 @@ class Handler(BaseHTTPRequestHandler):
                         cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (actor,))
                         if not cur.fetchone():
                             raise PermissionError("Unknown user")
-                    defaults = {"whatsapp": "http://mautrix-whatsapp:29318",
-                                "telegram": "http://mautrix-telegram:29317"}
-                    base = os.getenv(bridge.upper() + "_PROVISIONING_URL", defaults[bridge]).rstrip("/")
+                    base = provisioning_url(bridge)
                     req = Request(base + "/_matrix/provision/v3/whoami?" + urlencode({"user_id": actor}),
                                   headers={"Authorization": authorization})
                     with urlopen(req, timeout=12) as response:
@@ -431,9 +440,7 @@ class Handler(BaseHTTPRequestHandler):
                     # another user's login has disappeared.
                     if owner != actor:
                         return self.send_json(409, {"error": "owner_session_required"})
-                    defaults = {"whatsapp": "http://mautrix-whatsapp:29318",
-                                "telegram": "http://mautrix-telegram:29317"}
-                    base = os.getenv(bridge.upper() + "_PROVISIONING_URL", defaults[bridge]).rstrip("/")
+                    base = provisioning_url(bridge)
                     req = Request(base + "/_matrix/provision/v3/whoami?" + urlencode({"user_id": owner}),
                                   headers={"Authorization": authorization})
                     with urlopen(req, timeout=12) as response:
