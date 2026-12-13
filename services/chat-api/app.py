@@ -924,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as exc:
             return self.send_json(exc.status, {"error": exc.code})
 
-    def user_download_media(self, server, media_id):
+    def user_download_media(self, room_id, event_id, server, media_id):
         """Download through authenticated Matrix media API, not arbitrary URLs."""
         token = self.headers.get("Authorization", "")
         if not token.startswith("Bearer ") or not token[7:]:
@@ -934,7 +934,34 @@ class Handler(BaseHTTPRequestHandler):
         retry_after = rate_retry_after(read=True)
         if retry_after:
             return self.send_json(429, {"error": "rate_limited"}, {"Retry-After": str(retry_after)})
+        if not room_id.startswith("!") or not event_id.startswith("$") or any(
+            len(value) > 255 or "/" in value or any(ord(c) < 32 for c in value)
+            for value in (room_id, event_id)
+        ):
+            return self.send_json(400, {"error": "invalid_room_or_event"})
         try:
+            headers = {"Authorization": token}
+            status, inventory = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/joined_rooms", "GET", headers)
+            if status != 200:
+                return self.send_json(401 if status in (401, 403) else 502,
+                                      {"error": "matrix_room_list_failed"})
+            rooms = inventory.get("joined_rooms")
+            if not isinstance(rooms, list) or room_id not in rooms:
+                return self.send_json(403, {"error": "room_unavailable"})
+            status, event = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/rooms/" + quote(room_id, safe="") +
+                "/event/" + quote(event_id, safe=""), "GET", headers)
+            if status != 200:
+                return self.send_json(403 if status in (403, 404) else 502,
+                                      {"error": "event_unavailable"})
+            content = event.get("content")
+            uri = "mxc://" + server + "/" + media_id
+            if (event.get("type") != "m.room.message" or
+                event.get("event_id") != event_id or not isinstance(content, dict) or
+                content.get("msgtype") not in ("m.file", "m.image", "m.audio", "m.video") or
+                content.get("url") != uri):
+                return self.send_json(403, {"error": "media_not_in_event"})
             req = Request(MATRIX_BASE_URL + "/_matrix/client/v1/media/download/" +
                           quote(server, safe="") + "/" + quote(media_id, safe=""),
                           headers={"Authorization": token})
@@ -950,6 +977,8 @@ class Handler(BaseHTTPRequestHandler):
         except HTTPError as exc:
             return self.send_json(exc.code if exc.code in (401, 403, 404, 429) else 502,
                                   {"error": "matrix_download_failed"})
+        except UpstreamError as exc:
+            return self.send_json(exc.status, {"error": exc.code})
         except OSError:
             return self.send_json(502, {"error": "matrix_download_failed"})
         self.send_response(200)
@@ -989,9 +1018,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok", "mode": "multi-user-migration"})
             return
         if not MATRIX_ACCESS_TOKEN:
-            media = re.fullmatch(r"/api/v1/media/download/([^/]+)/([^/]+)", parsed.path)
+            media = re.fullmatch(r"/api/v1/rooms/([^/]+)/events/([^/]+)/media/([^/]+)/([^/]+)", parsed.path)
             if media:
-                return self.user_download_media(unquote(media.group(1)), unquote(media.group(2)))
+                return self.user_download_media(*(unquote(value) for value in media.groups()))
+            if parsed.path.startswith("/api/v1/media/download/"):
+                return self.send_json(403, {"error": "room_event_required"})
             if parsed.path == "/api/v1/joined-rooms":
                 return self.user_joined_rooms()
             history = re.fullmatch(r"/api/v1/rooms/([^/]+)/messages", parsed.path)
