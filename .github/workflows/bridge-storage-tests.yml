@@ -37,3 +37,5 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_bridge_postgres_integration.py' -v
 
       - run: python -m unittest discover -s tests -p 'test_bridge_message_store_integration.py' -v
+      - name: Verify account ownership permissions
+        run: python -m unittest discover -s tests -p 'test_bridge_account_permissions.py' -v
