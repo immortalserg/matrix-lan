@@ -878,6 +878,52 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as exc:
             self.send_json(exc.status, {"error": exc.code})
 
+    def user_room_messages(self, parsed, room_id):
+        """Read history using only the requesting user's Matrix credentials."""
+        token = self.headers.get("Authorization", "")
+        if not token.startswith("Bearer ") or not token[7:]:
+            return self.send_json(401, {"error": "unauthorized"})
+        if not room_id.startswith("!") or len(room_id) > 255 or "/" in room_id or any(ord(ch) < 32 for ch in room_id):
+            return self.send_json(400, {"error": "invalid_room_id"})
+        query = parse_qs(parsed.query)
+        try:
+            limit = int(query.get("limit", ["50"])[0])
+            if not 1 <= limit <= 100:
+                raise ValueError()
+        except ValueError:
+            return self.send_json(400, {"error": "invalid_limit"})
+        params = {"dir": "b", "limit": limit}
+        cursor = query.get("from", [""])[0]
+        if len(cursor) > 4096:
+            return self.send_json(400, {"error": "invalid_cursor"})
+        if cursor:
+            params["from"] = cursor
+        headers = {"Authorization": token}
+        try:
+            status, inventory = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/joined_rooms",
+                "GET", headers, timeout=30)
+            if status != 200:
+                return self.send_json(401 if status in (401, 403) else 502,
+                                      {"error": "matrix_room_list_failed"})
+            rooms = inventory.get("joined_rooms")
+            if not isinstance(rooms, list):
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            if room_id not in rooms:
+                return self.send_json(403, {"error": "room_unavailable"})
+            status, data = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/rooms/" +
+                quote(room_id, safe="") + "/messages?" + urlencode(params),
+                "GET", headers, timeout=30)
+            if status != 200:
+                return self.send_json(status if status in (401, 403, 404, 429) else 502,
+                                      {"error": "matrix_history_failed"})
+            if not isinstance(data.get("chunk"), list):
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            return self.send_json(200, data)
+        except UpstreamError as exc:
+            return self.send_json(exc.status, {"error": exc.code})
+
     def user_joined_rooms(self):
         """Return only rooms joined by the requesting Matrix session."""
         token = self.headers.get("Authorization", "")
@@ -908,6 +954,9 @@ class Handler(BaseHTTPRequestHandler):
         if not MATRIX_ACCESS_TOKEN:
             if parsed.path == "/api/v1/joined-rooms":
                 return self.user_joined_rooms()
+            history = re.fullmatch(r"/api/v1/rooms/([^/]+)/messages", parsed.path)
+            if history:
+                return self.user_room_messages(parsed, unquote(history.group(1)))
             if parsed.path != "/api/v1/accounts":
                 self.send_json(503, {"error": "endpoint_pending_multi_user_migration"})
                 return
