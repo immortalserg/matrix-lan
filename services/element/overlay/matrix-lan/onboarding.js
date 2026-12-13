@@ -272,7 +272,8 @@ async function showAdminHistory(mxid) {
   const more = document.createElement("button");
   more.textContent = "Загрузить более ранние сообщения";
   more.disabled = true;
-  panel.append(title, close, rooms, status, messages, more);
+  const metadata = document.createElement("p");
+  panel.append(title, close, rooms, metadata, status, messages, more);
   $("admin-content").append(panel);
   const base = "/api/admin/users/" + encodeURIComponent(mxid) + "/rooms";
   const active = () => session === token && panel.isConnected;
@@ -281,7 +282,23 @@ async function showAdminHistory(mxid) {
   async function load(reset) {
     if (!active() || !rooms.value) return;
     const seq = ++generation;
-    if (reset) { cursor = ""; messages.replaceChildren(); }
+    if (reset) {
+      cursor = ""; messages.replaceChildren();
+      metadata.textContent = "";
+      const selected = rooms.value;
+      api(base + "/" + encodeURIComponent(selected) + "/details").then(data => {
+        if (!active() || rooms.value !== selected) return;
+        const option = Array.from(rooms.options).find(v => v.value === selected);
+        if (option) option.textContent = data.name || data.canonical_alias || selected;
+        metadata.textContent = [
+          data.encrypted ? "Зашифровано" : "",
+          "Участников: " + (data.joined_members ?? "—"),
+          data.members_available ? data.members.join(", ") + (data.members_truncated ? " …" : "") : "Список участников недоступен"
+        ].filter(Boolean).join(" | ");
+      }).catch(() => {
+        if (active() && rooms.value === selected) metadata.textContent = "Информация о комнате недоступна";
+      });
+    }
     more.disabled = true;
     status.textContent = "Загрузка…";
     try {
