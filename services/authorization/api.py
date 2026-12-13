@@ -360,20 +360,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(502, {"error": "admin_room_list_failed"})
             if room not in inventory["joined_rooms"]:
                 return self.send_json(403, {"error": "room_unavailable"})
-            status, event = request("/_synapse/admin/v1/events/" + quote(event_id, safe=""), token=credential)
-            if status != 200 or event.get("room_id") != room or event.get("event_id") != event_id or event.get("type") != "m.room.message":
-                return self.send_json(404, {"error": "attachment_unavailable"})
-            content = event.get("content", {})
-            uri = content.get("url", "")
-            if content.get("msgtype") not in ("m.file", "m.image", "m.audio", "m.video") or not isinstance(uri, str):
-                return self.send_json(404, {"error": "attachment_unavailable"})
-            match = re.fullmatch(r"mxc://([A-Za-z0-9.:[\]-]+)/([A-Za-z0-9_-]{1,255})", uri)
-            if not match:
-                return self.send_json(404, {"error": "attachment_unavailable"})
-            url = SYNAPSE + "/_matrix/client/v1/media/download/" + "/".join(quote(v, safe="") for v in match.groups())
-            req = Request(url, headers={"Authorization": "Bearer " + credential})
-            with build_opener(NoRedirect()).open(req, timeout=30) as response:
-                data = response.read(20 * 1024 * 1024 + 1)
+            status, login = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/login",
+                                    {"valid_until_ms": int(time.time() * 1000) + 60000}, token=credential)
+            temporary = login.get("access_token") if isinstance(login, dict) else None
+            if status != 200 or not isinstance(temporary, str) or not temporary:
+                return self.send_json(502, {"error": "admin_session_failed"})
+            try:
+                status, event = request("/_matrix/client/v3/rooms/" + quote(room, safe="") + "/event/" + quote(event_id, safe=""), token=temporary)
+                if status != 200 or event.get("room_id", room) != room or event.get("event_id") != event_id or event.get("type") != "m.room.message":
+                    return self.send_json(404, {"error": "attachment_unavailable"})
+                content = event.get("content", {})
+                uri = content.get("url", "")
+                if content.get("msgtype") not in ("m.file", "m.image", "m.audio", "m.video") or not isinstance(uri, str):
+                    return self.send_json(404, {"error": "attachment_unavailable"})
+                match = re.fullmatch(r"mxc://([A-Za-z0-9.:[\]-]+)/([A-Za-z0-9_-]{1,255})", uri)
+                if not match:
+                    return self.send_json(404, {"error": "attachment_unavailable"})
+                url = SYNAPSE + "/_matrix/client/v1/media/download/" + "/".join(quote(v, safe="") for v in match.groups())
+                req = Request(url, headers={"Authorization": "Bearer " + temporary})
+                with build_opener(NoRedirect()).open(req, timeout=30) as response:
+                    data = response.read(20 * 1024 * 1024 + 1)
+            finally:
+                try:
+                    request("/_matrix/client/v3/logout", {}, token=temporary)
+                except (OSError, ValueError):
+                    pass
             if len(data) > 20 * 1024 * 1024:
                 return self.send_json(413, {"error": "attachment_too_large"})
             self.send_response(200)
