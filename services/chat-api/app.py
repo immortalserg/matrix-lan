@@ -1200,8 +1200,57 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as exc:
             return self.send_json(exc.status, {"error": exc.code})
 
+    def user_upload_media(self):
+        """Upload bounded binary content using the requesting Matrix session."""
+        token = self.headers.get("Authorization", "")
+        if not token.startswith("Bearer ") or not token[7:]:
+            return self.send_json(401, {"error": "unauthorized"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.send_json(400, {"error": "invalid_content_length"})
+        if not 0 < length <= 20 * 1024 * 1024:
+            return self.send_json(413 if length > 0 else 400, {"error": "invalid_body_size"})
+        mime = self.headers.get("Content-Type", "application/octet-stream")
+        if len(mime) > 127 or not re.fullmatch(r"[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+", mime):
+            return self.send_json(400, {"error": "invalid_media_type"})
+        retry_after = rate_retry_after()
+        if retry_after:
+            return self.send_json(429, {"error": "rate_limited"}, {"Retry-After": str(retry_after)})
+        try:
+            status, identity = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/account/whoami",
+                "GET", {"Authorization": token}, timeout=15)
+            if status != 200 or not isinstance(identity.get("user_id"), str):
+                return self.send_json(401 if status in (401, 403) else 502,
+                                      {"error": "matrix_identity_failed"})
+            data = self.rfile.read(length)
+            if len(data) != length:
+                return self.send_json(400, {"error": "incomplete_body"})
+            request = Request(MATRIX_BASE_URL + "/_matrix/media/v3/upload",
+                              data=data, method="POST",
+                              headers={"Authorization": token, "Content-Type": mime})
+            with urlopen(request, timeout=60) as response:
+                raw = response.read(65537)
+            if len(raw) > 65536:
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            result = json.loads(raw)
+            uri = result.get("content_uri") if isinstance(result, dict) else None
+            if not isinstance(uri, str) or not uri.startswith("mxc://"):
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            return self.send_json(200, {"content_uri": uri, "size": length, "mimetype": mime})
+        except HTTPError as exc:
+            return self.send_json(exc.code if exc.code in (401, 403, 413, 429) else 502,
+                                  {"error": "matrix_upload_failed"})
+        except UpstreamError as exc:
+            return self.send_json(exc.status, {"error": exc.code})
+        except (OSError, ValueError):
+            return self.send_json(502, {"error": "matrix_upload_failed"})
+
     def do_POST(self) -> None:
         if not MATRIX_ACCESS_TOKEN:
+            if urlsplit(self.path).path == "/api/v1/media/upload":
+                return self.user_upload_media()
             room_match = re.fullmatch(r"/api/v1/rooms/([^/]+)/messages", urlsplit(self.path).path)
             if room_match:
                 return self.user_send_message(unquote(room_match.group(1)))
