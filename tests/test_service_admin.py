@@ -49,6 +49,18 @@ class AdminHistoryTests(unittest.TestCase):
             self.handler.send_json.assert_called_once_with(403, {"error": "room_unavailable"})
             self.assertEqual(req.call_count, 1)
 
+    def test_attachment_denied_role(self):
+        self.handler.superuser.side_effect = PermissionError()
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token") as token:
+            self.handler.admin_attachment("@user:test.local", "!room:test.local", "$event")
+            self.handler.send_json.assert_called_once_with(403, {"error": "forbidden"})
+            token.assert_not_called()
+
+    def test_attachment_wrong_event_room(self):
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {"room_id": "!other:test.local", "event_id": "$event", "type": "m.room.message"})]):
+            self.handler.admin_attachment("@user:test.local", "!room:test.local", "$event")
+            self.handler.send_json.assert_called_once_with(404, {"error": "attachment_unavailable"})
+
     def test_allowed_room(self):
         payload = {"chunk": [{"type": "m.room.message"}], "end": "next"}
         with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, payload)]) as req:
