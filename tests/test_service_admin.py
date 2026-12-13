@@ -71,6 +71,28 @@ class AdminHistoryTests(unittest.TestCase):
             self.handler.send_json.assert_called_once_with(502, {"error": "admin_session_failed"})
             self.assertEqual(req.call_count, 2)
 
+    def test_history_upstream_failure_revokes_session(self):
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {"access_token": "temporary"}), OSError("offline"), (200, {})]) as req:
+            self.handler.admin_room_messages("@user:test.local", "!room:test.local")
+            self.handler.send_json.assert_called_once_with(503, {"error": "backend_unavailable"})
+            req.assert_called_with("/_matrix/client/v3/logout", {}, token="temporary")
+
+    def test_details_denied_role(self):
+        self.handler.superuser.side_effect = PermissionError()
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token") as token:
+            self.handler.admin_room_details("@user:test.local", "!room:test.local")
+            self.handler.send_json.assert_called_once_with(403, {"error": "forbidden"})
+            token.assert_not_called()
+
+    def test_details_owner_candidates(self):
+        self.cur.fetchall.return_value = [("whatsapp", "active", "CONNECTED"), ("whatsapp", "missing", "not_in_inventory"), ("telegram", "other", "CONNECTED")]
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {"name": "Example", "joined_members": 2}), (200, {"members": ["@whatsappbot:test.local", "@user:test.local"]}), (200, {"state": []})]):
+            self.handler.admin_room_details("@user:test.local", "!room:test.local")
+            status, payload = self.handler.send_json.call_args.args
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["candidate_accounts"], [{"bridge": "whatsapp", "login_id": "active", "status": "CONNECTED"}])
+            self.assertEqual(payload["platform_hints"], ["whatsapp"])
+
     def test_allowed_room(self):
         payload = {"chunk": [{"type": "m.room.message"}], "end": "next"}
         with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {"access_token": "temporary"}), (200, payload), (200, {})]) as req:
