@@ -397,6 +397,14 @@ class Handler(BaseHTTPRequestHandler):
                         claim(conn, bridge, login_id, actor)
                         with conn.cursor() as cur:
                             cur.execute("UPDATE matrix_lan_bridge_accounts SET account_status=%s,status_checked_at=now() WHERE bridge=%s AND login_id=%s AND owner_mxid=%s", (ids[login_id], bridge, login_id, actor))
+                    # Missing logins are retained for ownership safety, but
+                    # must not continue to appear connected after a fresh inventory.
+                    with conn.cursor() as cur:
+                        cur.execute("""UPDATE matrix_lan_bridge_accounts
+                            SET account_status='not_in_inventory', status_checked_at=now()
+                            WHERE bridge=%s AND owner_mxid=%s
+                            AND NOT (login_id = ANY(%s::text[]))""",
+                            (bridge, actor, list(ids)))
             return self.send_json(200, {"registered": len(ids)})
         except OwnershipConflict:
             return self.send_json(409, {"error": "account_ownership_conflict"})
