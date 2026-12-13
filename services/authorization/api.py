@@ -107,7 +107,7 @@ def service_admin_token():
         if status != 200:
             raise OSError("Service registration unavailable")
         nonce = nonce_data["nonce"]
-        mac = hmac.new(SECRET.encode(), "\\0".join(
+        mac = hmac.new(SECRET.encode(), "\0".join(
             (nonce, username, password, "admin")
         ).encode(), hashlib.sha1).hexdigest()
         status, data = request("/_synapse/admin/v1/register", {
