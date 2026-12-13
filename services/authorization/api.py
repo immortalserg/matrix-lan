@@ -275,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
                         cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
                         if not cur.fetchone():
                             return self.send_json(404, {"error": "unknown_user"})
+                        cur.execute("SELECT bridge,login_id,account_status FROM matrix_lan_bridge_accounts WHERE owner_mxid=%s ORDER BY bridge,login_id", (target,))
+                        accounts = cur.fetchall()
                         cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)", (actor, target, "admin_read_room_details"))
             credential = service_admin_token()
             status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
@@ -290,7 +292,11 @@ class Handler(BaseHTTPRequestHandler):
             users = members.get("members", []) if status == 200 and isinstance(members, dict) else []
             if not isinstance(users, list):
                 users = []
+            hints = room_platforms(users)
             return self.send_json(200, {
+                "candidate_accounts": [{"bridge": bridge, "login_id": login, "status": state}
+                                       for bridge, login, state in accounts
+                                       if bridge in hints and state != "not_in_inventory"],
                 "room_id": room,
                 "name": details.get("name"),
                 "canonical_alias": details.get("canonical_alias"),
