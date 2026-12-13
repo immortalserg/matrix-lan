@@ -11,6 +11,10 @@ with patch.dict(os.environ, {"MATRIX_LAN_DSN": "unused", "SYNAPSE_REGISTRATION_S
     import api
 
 class ServiceAdminTests(unittest.TestCase):
+    def test_platform_hints(self):
+        self.assertEqual(api.room_platforms(["@whatsappbot:test.local", "@telegram_123:test.local", "@gmailbot:test.local", "@signalbot:remote.local", None]), ["email", "telegram", "whatsapp"])
+        self.assertEqual(api.room_platforms(["@ordinary:test.local", "@vkbot:remote.local"]), [])
+
     def test_registration(self):
         with patch.dict(os.environ, {"SYNAPSE_ADMIN_ACCESS_TOKEN": ""}), patch.object(api, "ADMIN_TOKEN", None), patch.object(api, "request") as req:
             req.side_effect = [(200, {"nonce": "nonce"}), (200, {"user_id": "@matrix_lan_internal_admin:test.local", "access_token": "test-token"})]
