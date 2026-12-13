@@ -57,6 +57,8 @@ def verify(token):
 
 
 def register_synapse(username, password):
+    if username.lower() == "matrix_lan_internal_admin":
+        raise RegistrationError("Reserved username")
     # Synapse shared-secret registration; never expose SECRET to clients.
     status, nonce_data = request("/_synapse/admin/v1/register")
     if status != 200:
@@ -84,6 +86,44 @@ def register_synapse(username, password):
     if status != 200:
         raise RegistrationError("Matrix account registration failed")
     return data
+
+
+ADMIN_LOCK = threading.Lock()
+ADMIN_TOKEN = None
+
+
+def service_admin_token():
+    """Create a dedicated internal admin on demand; cache only in memory."""
+    global ADMIN_TOKEN
+    explicit = os.getenv("SYNAPSE_ADMIN_ACCESS_TOKEN")
+    if explicit:
+        return explicit
+    with ADMIN_LOCK:
+        if ADMIN_TOKEN:
+            return ADMIN_TOKEN
+        username = "matrix_lan_internal_admin"
+        password = hmac.new(SECRET.encode(), b"matrix-lan-service-admin-v1", hashlib.sha256).hexdigest()
+        status, nonce_data = request("/_synapse/admin/v1/register")
+        if status != 200:
+            raise OSError("Service registration unavailable")
+        nonce = nonce_data["nonce"]
+        mac = hmac.new(SECRET.encode(), "\\0".join(
+            (nonce, username, password, "admin")
+        ).encode(), hashlib.sha1).hexdigest()
+        status, data = request("/_synapse/admin/v1/register", {
+            "nonce": nonce, "username": username, "password": password,
+            "admin": True, "mac": mac,
+        })
+        if status == 400 and data.get("errcode") == "M_USER_IN_USE":
+            status, data = request("/_matrix/client/v3/login", {
+                "type": "m.login.password",
+                "identifier": {"type": "m.id.user", "user": username},
+                "password": password,
+            })
+        if status != 200 or data.get("user_id") != f"@{username}:{SERVER}" or not data.get("access_token"):
+            raise OSError("Service authentication failed")
+        ADMIN_TOKEN = data["access_token"]
+        return ADMIN_TOKEN
 
 
 def allowed(ip):
@@ -187,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
                         cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
                         if not cur.fetchone():
                             return self.send_json(404, {"error": "unknown_user"})
-                        credential = os.environ.get("SYNAPSE_ADMIN_ACCESS_TOKEN", "")
+                        credential = service_admin_token()
                         if not credential:
                             return self.send_json(503, {"error": "admin_backend_not_configured"})
                         cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
