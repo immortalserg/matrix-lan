@@ -49,6 +49,25 @@ def request(path, body=None, token=None):
         return exc.code, result
 
 
+def room_platforms(members):
+    """Display hints only; never use naming conventions for authorization."""
+    platforms = ("whatsapp", "telegram", "facebook", "instagram", "signal",
+                 "twitter", "tiktok", "linkedin", "email", "threads", "ok",
+                 "vk", "wechat", "imo", "taobao", "pinduoduo")
+    found = set()
+    for member in members:
+        if not isinstance(member, str) or not member.startswith("@"):
+            continue
+        local, sep, domain = member[1:].partition(":")
+        if not sep or domain != SERVER:
+            continue
+        for platform in platforms:
+            prefix = "gmail" if platform == "email" else platform
+            if local == prefix + "bot" or local.startswith(prefix + "_"):
+                found.add(platform)
+    return sorted(found)
+
+
 def verify(token):
     status, data = request("/_matrix/client/v3/account/whoami", token=token)
     if status != 200:
@@ -279,6 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                 "encrypted": details.get("encryption") is not None,
                 "members": [v for v in users[:100] if isinstance(v, str)],
                 "members_truncated": len(users) > 100,
+                "platform_hints": room_platforms(users),
                 "members_available": status == 200,
             })
         except PermissionError:
