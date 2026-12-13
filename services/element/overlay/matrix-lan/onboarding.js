@@ -89,6 +89,7 @@ $("logout").addEventListener("click", async () => {
   $("bridge-inventory")?.replaceChildren();
   $("account-inventory")?.remove();
   $("audit-inventory")?.remove();
+  $("admin-history")?.remove();
   $("admin-content").hidden = true;
   if (previous) {
     try { await fetch("/_matrix/client/v3/logout", {method:"POST", headers:{Authorization:"Bearer " + previous}}); } catch (_) {}
@@ -252,6 +253,79 @@ async function refreshAccounts() {
   }
   await load();
   poll();
+}
+async function showAdminHistory(mxid) {
+  $("admin-history")?.remove();
+  const session = token;
+  const panel = document.createElement("section");
+  panel.id = "admin-history";
+  const title = document.createElement("h2");
+  title.textContent = "Переписки: " + mxid;
+  const close = document.createElement("button");
+  close.textContent = "Закрыть";
+  close.onclick = () => panel.remove();
+  const rooms = document.createElement("select");
+  rooms.setAttribute("aria-label", "Комната");
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  const messages = document.createElement("ol");
+  const more = document.createElement("button");
+  more.textContent = "Загрузить более ранние сообщения";
+  more.disabled = true;
+  panel.append(title, close, rooms, status, messages, more);
+  $("admin-content").append(panel);
+  const base = "/api/admin/users/" + encodeURIComponent(mxid) + "/rooms";
+  const active = () => session === token && panel.isConnected;
+  let generation = 0;
+  let cursor = "";
+  async function load(reset) {
+    if (!active() || !rooms.value) return;
+    const seq = ++generation;
+    if (reset) { cursor = ""; messages.replaceChildren(); }
+    more.disabled = true;
+    status.textContent = "Загрузка…";
+    try {
+      const query = new URLSearchParams({limit: "50"});
+      if (cursor) query.set("from", cursor);
+      const result = await api(base + "/" + encodeURIComponent(rooms.value) + "/messages?" + query);
+      if (!active() || seq !== generation) return;
+      for (const event of result.chunk) {
+        if (!["m.room.message", "m.room.encrypted"].includes(event.type)) continue;
+        const li = document.createElement("li");
+        const body = event.type === "m.room.encrypted" ? "[Зашифрованное сообщение]" :
+          String(event.content?.body ?? "[Вложение]");
+        li.textContent = new Date(event.origin_server_ts).toLocaleString() + " — " + event.sender + ": " + body;
+        li.style.whiteSpace = "pre-wrap";
+        li.style.overflowWrap = "anywhere";
+        messages.append(li);
+      }
+      const next = typeof result.end === "string" ? result.end : "";
+      more.disabled = !next || next === cursor || !result.chunk.length;
+      cursor = next;
+      status.textContent = "Сообщений: " + messages.children.length;
+    } catch (error) {
+      if (active() && seq === generation) {
+        status.textContent = "Ошибка: " + error.message;
+        more.disabled = !cursor;
+      }
+    }
+  }
+  rooms.onchange = () => load(true);
+  more.onclick = () => load(false);
+  try {
+    const data = await api(base);
+    if (!active()) return;
+    for (const room of data.joined_rooms) {
+      const option = document.createElement("option");
+      option.value = room;
+      option.textContent = room;
+      rooms.append(option);
+    }
+    if (rooms.options.length) await load(true);
+    else status.textContent = "Нет комнат";
+  } catch (error) {
+    if (active()) status.textContent = "Ошибка: " + error.message;
+  }
 }
 async function refreshAudit() {
   const session = token;
@@ -455,7 +529,11 @@ async function refresh() {
         notice("Роль изменена.");
       } catch (error) { select.value=previous; notice(error.message,true); }
     });
-    li.append(name,select); $("users").append(li);
+    const history = document.createElement("button");
+    history.type = "button";
+    history.textContent = "Переписки";
+    history.addEventListener("click", () => showAdminHistory(user.mxid));
+    li.append(name,select,history); $("users").append(li);
   }
   $("invites").replaceChildren();
   for (const invite of invites.invites) {
