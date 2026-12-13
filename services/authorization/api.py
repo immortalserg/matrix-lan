@@ -243,6 +243,49 @@ class Handler(BaseHTTPRequestHandler):
         except (psycopg2.Error, OSError, ValueError):
             return self.send_json(503, {"error": "backend_unavailable"})
 
+    def admin_room_details(self, target, room):
+        from contextlib import closing
+        from urllib.parse import quote
+        try:
+            if not target.startswith("@") or not room.startswith("!") or max(len(target), len(room)) > 255:
+                return self.send_json(400, {"error": "invalid_query"})
+            with closing(psycopg2.connect(DSN)) as conn:
+                with conn:
+                    actor = self.superuser(conn)
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
+                        if not cur.fetchone():
+                            return self.send_json(404, {"error": "unknown_user"})
+                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)", (actor, target, "admin_read_room_details"))
+            credential = service_admin_token()
+            status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
+            if status != 200 or not isinstance(inventory.get("joined_rooms"), list):
+                return self.send_json(502, {"error": "admin_room_list_failed"})
+            if room not in inventory["joined_rooms"]:
+                return self.send_json(403, {"error": "room_unavailable"})
+            base = "/_synapse/admin/v1/rooms/" + quote(room, safe="")
+            status, details = request(base, token=credential)
+            if status != 200 or not isinstance(details, dict):
+                return self.send_json(502, {"error": "room_details_failed"})
+            status, members = request(base + "/members", token=credential)
+            users = members.get("members", []) if status == 200 and isinstance(members, dict) else []
+            if not isinstance(users, list):
+                users = []
+            return self.send_json(200, {
+                "room_id": room,
+                "name": details.get("name"),
+                "canonical_alias": details.get("canonical_alias"),
+                "joined_members": details.get("joined_members"),
+                "encrypted": details.get("encryption") is not None,
+                "members": [v for v in users[:100] if isinstance(v, str)],
+                "members_truncated": len(users) > 100,
+                "members_available": status == 200,
+            })
+        except PermissionError:
+            return self.send_json(403, {"error": "forbidden"})
+        except (psycopg2.Error, OSError, ValueError):
+            return self.send_json(503, {"error": "backend_unavailable"})
+
     def admin_attachment(self, target, room, event_id):
         from contextlib import closing
         from urllib.parse import quote
@@ -371,6 +414,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         from urllib.parse import unquote
+        details = re.fullmatch(r"/api/admin/users/([^/]+)/rooms/([^/]+)/details", urlsplit(self.path).path)
+        if details:
+            return self.admin_room_details(*(unquote(value) for value in details.groups()))
         attachment = re.fullmatch(r"/api/admin/users/([^/]+)/rooms/([^/]+)/attachments/([^/]+)", urlsplit(self.path).path)
         if attachment:
             return self.admin_attachment(*(unquote(value) for value in attachment.groups()))
