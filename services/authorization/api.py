@@ -243,6 +243,59 @@ class Handler(BaseHTTPRequestHandler):
         except (psycopg2.Error, OSError, ValueError):
             return self.send_json(503, {"error": "backend_unavailable"})
 
+    def admin_attachment(self, target, room, event_id):
+        from contextlib import closing
+        from urllib.parse import quote
+        from urllib.request import build_opener, HTTPRedirectHandler
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        try:
+            if not target.startswith("@") or not room.startswith("!") or not event_id.startswith("$") or max(map(len, (target, room, event_id))) > 255:
+                return self.send_json(400, {"error": "invalid_query"})
+            with closing(psycopg2.connect(DSN)) as conn:
+                with conn:
+                    actor = self.superuser(conn)
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
+                        if not cur.fetchone():
+                            return self.send_json(404, {"error": "unknown_user"})
+                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)", (actor, target, "admin_download_attachment"))
+            credential = service_admin_token()
+            status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
+            if status != 200 or not isinstance(inventory.get("joined_rooms"), list):
+                return self.send_json(502, {"error": "admin_room_list_failed"})
+            if room not in inventory["joined_rooms"]:
+                return self.send_json(403, {"error": "room_unavailable"})
+            status, event = request("/_synapse/admin/v1/events/" + quote(event_id, safe=""), token=credential)
+            if status != 200 or event.get("room_id") != room or event.get("event_id") != event_id or event.get("type") != "m.room.message":
+                return self.send_json(404, {"error": "attachment_unavailable"})
+            content = event.get("content", {})
+            uri = content.get("url", "")
+            if content.get("msgtype") not in ("m.file", "m.image", "m.audio", "m.video") or not isinstance(uri, str):
+                return self.send_json(404, {"error": "attachment_unavailable"})
+            match = re.fullmatch(r"mxc://([A-Za-z0-9.:[\]-]+)/([A-Za-z0-9_-]{1,255})", uri)
+            if not match:
+                return self.send_json(404, {"error": "attachment_unavailable"})
+            url = SYNAPSE + "/_matrix/client/v1/media/download/" + "/".join(quote(v, safe="") for v in match.groups())
+            req = Request(url, headers={"Authorization": "Bearer " + credential})
+            with build_opener(NoRedirect()).open(req, timeout=30) as response:
+                data = response.read(20 * 1024 * 1024 + 1)
+            if len(data) > 20 * 1024 * 1024:
+                return self.send_json(413, {"error": "attachment_too_large"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except PermissionError:
+            return self.send_json(403, {"error": "forbidden"})
+        except (psycopg2.Error, OSError, ValueError):
+            return self.send_json(503, {"error": "backend_unavailable"})
+
     def admin_room_messages(self, target, room):
         from contextlib import closing
         from urllib.parse import quote, parse_qs
@@ -318,6 +371,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         from urllib.parse import unquote
+        attachment = re.fullmatch(r"/api/admin/users/([^/]+)/rooms/([^/]+)/attachments/([^/]+)", urlsplit(self.path).path)
+        if attachment:
+            return self.admin_attachment(*(unquote(value) for value in attachment.groups()))
         messages = re.fullmatch(r"/api/admin/users/([^/]+)/rooms/([^/]+)/messages", urlsplit(self.path).path)
         if messages:
             return self.admin_room_messages(*(unquote(value) for value in messages.groups()))
