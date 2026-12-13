@@ -41,3 +41,5 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_bridge_account_permissions.py' -v
       - name: Verify internal admin provisioning
         run: python -m unittest discover -s tests -p 'test_service_admin.py' -v
+      - name: Check admin interface JavaScript syntax
+        run: node --check services/element/overlay/matrix-lan/onboarding.js
