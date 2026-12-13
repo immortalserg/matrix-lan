@@ -243,6 +243,45 @@ class Handler(BaseHTTPRequestHandler):
         except (psycopg2.Error, OSError, ValueError):
             return self.send_json(503, {"error": "backend_unavailable"})
 
+    def admin_room_messages(self, target, room):
+        from contextlib import closing
+        from urllib.parse import quote, parse_qs
+        try:
+            query = parse_qs(urlsplit(self.path).query)
+            limit = int(query.get("limit", ["50"])[0])
+            cursor = query.get("from", [""])[0]
+            if not 1 <= limit <= 100 or len(cursor) > 4096 or not target.startswith("@") or not room.startswith("!") or max(len(target), len(room)) > 255:
+                return self.send_json(400, {"error": "invalid_query"})
+            with closing(psycopg2.connect(DSN)) as conn:
+                with conn:
+                    actor = self.superuser(conn)
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
+                        if not cur.fetchone():
+                            return self.send_json(404, {"error": "unknown_user"})
+                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
+                                    (actor, target, "admin_read_messages"))
+                credential = service_admin_token()
+                status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
+                if status != 200 or not isinstance(inventory.get("joined_rooms"), list):
+                    return self.send_json(502, {"error": "admin_room_list_failed"})
+                if room not in inventory["joined_rooms"]:
+                    return self.send_json(403, {"error": "room_unavailable"})
+                params = {"dir": "b", "limit": limit}
+                if cursor:
+                    params["from"] = cursor
+                status, result = request("/_synapse/admin/v1/rooms/" + quote(room, safe="") +
+                                         "/messages?" + urlencode(params), token=credential)
+                if status != 200 or not isinstance(result.get("chunk"), list):
+                    return self.send_json(502, {"error": "admin_messages_failed"})
+                return self.send_json(200, result)
+        except PermissionError:
+            return self.send_json(403, {"error": "forbidden"})
+        except ValueError:
+            return self.send_json(400, {"error": "invalid_query"})
+        except (psycopg2.Error, OSError):
+            return self.send_json(503, {"error": "backend_unavailable"})
+
     def list_audit(self):
         """Read administrative activity without exposing credentials or messages."""
         from contextlib import closing
@@ -279,6 +318,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         from urllib.parse import unquote
+        messages = re.fullmatch(r"/api/admin/users/([^/]+)/rooms/([^/]+)/messages", urlsplit(self.path).path)
+        if messages:
+            return self.admin_room_messages(*(unquote(value) for value in messages.groups()))
         rooms = re.fullmatch(r"/api/admin/users/([^/]+)/rooms", urlsplit(self.path).path)
         if rooms:
             return self.admin_user_rooms(unquote(rooms.group(1)))
