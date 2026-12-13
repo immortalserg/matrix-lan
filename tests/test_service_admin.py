@@ -4,7 +4,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "authorization"))
 with patch.dict(os.environ, {"MATRIX_LAN_DSN": "unused", "SYNAPSE_REGISTRATION_SECRET": "test-secret", "MATRIX_SERVER_NAME": "test.local"}):
@@ -25,6 +25,37 @@ class ServiceAdminTests(unittest.TestCase):
     def test_reserved_username(self):
         with self.assertRaises(api.RegistrationError):
             api.register_synapse("matrix_lan_internal_admin", "unused")
+
+class AdminHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.handler = api.Handler.__new__(api.Handler)
+        self.handler.path = "/api/admin/users/test/rooms/test/messages"
+        self.handler.send_json = MagicMock()
+        self.handler.superuser = MagicMock(return_value="@admin:test.local")
+        self.conn = MagicMock()
+        self.cur = self.conn.cursor.return_value.__enter__.return_value
+        self.cur.fetchone.return_value = (1,)
+
+    def test_denied_role(self):
+        self.handler.superuser.side_effect = PermissionError()
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token") as token:
+            self.handler.admin_room_messages("@user:test.local", "!room:test.local")
+            self.handler.send_json.assert_called_once_with(403, {"error": "forbidden"})
+            token.assert_not_called()
+
+    def test_unrelated_room(self):
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", return_value=(200, {"joined_rooms": ["!other:test.local"]})) as req:
+            self.handler.admin_room_messages("@user:test.local", "!room:test.local")
+            self.handler.send_json.assert_called_once_with(403, {"error": "room_unavailable"})
+            self.assertEqual(req.call_count, 1)
+
+    def test_allowed_room(self):
+        payload = {"chunk": [{"type": "m.room.message"}], "end": "next"}
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, payload)]) as req:
+            self.handler.admin_room_messages("@user:test.local", "!room:test.local")
+            self.handler.send_json.assert_called_once_with(200, payload)
+            self.assertEqual(req.call_count, 2)
+            self.assertIn("admin_read_messages", self.cur.execute.call_args.args[1])
 
 if __name__ == "__main__":
     unittest.main()
