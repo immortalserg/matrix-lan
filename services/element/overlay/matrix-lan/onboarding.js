@@ -297,6 +297,43 @@ async function showAdminHistory(mxid) {
         li.textContent = new Date(event.origin_server_ts).toLocaleString() + " — " + event.sender + ": " + body;
         li.style.whiteSpace = "pre-wrap";
         li.style.overflowWrap = "anywhere";
+        if (event.type === "m.room.message" &&
+            ["m.file", "m.image", "m.audio", "m.video"].includes(event.content?.msgtype) &&
+            typeof event.content?.url === "string" && event.content.url.startsWith("mxc://") &&
+            typeof event.event_id === "string") {
+          const download = document.createElement("button");
+          download.type = "button";
+          download.textContent = "Скачать вложение";
+          const attachmentPath = base + "/" + encodeURIComponent(rooms.value) +
+            "/attachments/" + encodeURIComponent(event.event_id);
+          download.onclick = async () => {
+            if (!active() || !li.isConnected) return;
+            download.disabled = true;
+            try {
+              const response = await fetch(attachmentPath, {
+                headers: {Authorization: "Bearer " + session},
+                cache: "no-store", redirect: "error"
+              });
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              const blob = await response.blob();
+              if (!active() || !li.isConnected) return;
+              const objectUrl = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = objectUrl;
+              link.download = String(event.content.filename || event.content.body || "attachment")
+                .replace(/[\\/\x00-\x1f\x7f]/g, "_").slice(0, 180) || "attachment";
+              document.body.append(link);
+              link.click();
+              link.remove();
+              setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+            } catch (error) {
+              if (active() && li.isConnected) status.textContent = "Ошибка скачивания: " + error.message;
+            } finally {
+              download.disabled = false;
+            }
+          };
+          li.append(document.createTextNode(" "), download);
+        }
         messages.append(li);
       }
       const next = typeof result.end === "string" ? result.end : "";
