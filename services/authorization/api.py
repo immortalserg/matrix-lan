@@ -293,7 +293,31 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(users, list):
                 users = []
             hints = room_platforms(users)
+            # A bridge login's advertised space is an exact match only for
+            # that space itself, not proof of ownership of its child portals.
+            status, state_events = request(base + "/state", token=credential)
+            events = state_events.get("state", []) if status == 200 and isinstance(state_events, dict) else []
+            bridge_info = []
+            for event in events if isinstance(events, list) else []:
+                if not isinstance(event, dict) or event.get("type") not in ("m.bridge", "uk.half-shot.bridge"):
+                    continue
+                content = event.get("content")
+                if not isinstance(content, dict):
+                    continue
+                protocol = content.get("protocol")
+                channel = content.get("channel")
+                if not isinstance(protocol, dict) or not isinstance(channel, dict):
+                    continue
+                sender = event.get("sender")
+                platforms = room_platforms([sender])
+                if not platforms or sender not in users:
+                    continue
+                bridge_info.append({"platform_hints": platforms,
+                                    "protocol_id": str(protocol.get("id", ""))[:128],
+                                    "channel_id": str(channel.get("id", ""))[:255],
+                                    "channel_name": str(channel.get("displayname", ""))[:255]})
             return self.send_json(200, {
+                "bridge_info": bridge_info[:16],
                 "candidate_accounts": [{"bridge": bridge, "login_id": login, "status": state}
                                        for bridge, login, state in accounts
                                        if bridge in hints and state != "not_in_inventory"],
