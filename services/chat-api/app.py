@@ -1114,8 +1114,66 @@ class Handler(BaseHTTPRequestHandler):
             "event_id": event_id,
         })
 
+    def user_send_message(self, room_id):
+        """Send a text event as the authenticated Matrix user, never the owner."""
+        token = self.headers.get("Authorization", "")
+        if not token.startswith("Bearer ") or not token[7:]:
+            return self.send_json(401, {"error": "unauthorized"})
+        if not room_id.startswith("!") or len(room_id) > 255 or "/" in room_id or any(ord(ch) < 32 for ch in room_id):
+            return self.send_json(400, {"error": "invalid_room_id"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self.send_json(400, {"error": "invalid_content_length"})
+        if not 0 < length <= MAX_BODY_BYTES:
+            return self.send_json(413 if length > MAX_BODY_BYTES else 400, {"error": "invalid_body_size"})
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return self.send_json(400, {"error": "invalid_json"})
+        text = payload.get("text") if isinstance(payload, dict) else None
+        txn = payload.get("txn_id") if isinstance(payload, dict) else None
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
+            return self.send_json(400, {"error": "invalid_text"})
+        if not isinstance(txn, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", txn):
+            return self.send_json(400, {"error": "invalid_transaction_id"})
+        headers = {"Authorization": token}
+        try:
+            status, inventory = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/joined_rooms",
+                "GET", headers, timeout=30)
+            if status != 200:
+                return self.send_json(401 if status in (401, 403) else 502,
+                                      {"error": "matrix_room_list_failed"})
+            rooms = inventory.get("joined_rooms")
+            if not isinstance(rooms, list):
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            if room_id not in rooms:
+                return self.send_json(403, {"error": "room_unavailable"})
+            room_path = MATRIX_BASE_URL + "/_matrix/client/v3/rooms/" + quote(room_id, safe="")
+            # Do not silently send plaintext into an encrypted room.
+            status, state = json_request(room_path + "/state/m.room.encryption", "GET", headers, timeout=30)
+            if status == 200:
+                return self.send_json(409, {"error": "encrypted_room_requires_client"})
+            if status != 404 or state.get("errcode") != "M_NOT_FOUND":
+                return self.send_json(502, {"error": "encryption_state_unavailable"})
+            status, result = json_request(
+                room_path + "/send/m.room.message/" + quote(txn, safe=""),
+                "PUT", headers, body={"msgtype": "m.text", "body": text}, timeout=30)
+            if status != 200:
+                return self.send_json(status if status in (401, 403, 404, 429) else 502,
+                                      {"error": "matrix_send_failed"})
+            if not isinstance(result.get("event_id"), str):
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            return self.send_json(200, {"event_id": result["event_id"]})
+        except UpstreamError as exc:
+            return self.send_json(exc.status, {"error": exc.code})
+
     def do_POST(self) -> None:
         if not MATRIX_ACCESS_TOKEN:
+            room_match = re.fullmatch(r"/api/v1/rooms/([^/]+)/messages", urlsplit(self.path).path)
+            if room_match:
+                return self.user_send_message(unquote(room_match.group(1)))
             self.send_json(503, {"error": "endpoint_pending_multi_user_migration"})
             return
         parsed = urlsplit(self.path)
