@@ -924,6 +924,43 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as exc:
             return self.send_json(exc.status, {"error": exc.code})
 
+    def user_download_media(self, server, media_id):
+        """Download through authenticated Matrix media API, not arbitrary URLs."""
+        token = self.headers.get("Authorization", "")
+        if not token.startswith("Bearer ") or not token[7:]:
+            return self.send_json(401, {"error": "unauthorized"})
+        if not re.fullmatch(r"[A-Za-z0-9.:\-\[\]]{1,255}", server) or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", media_id):
+            return self.send_json(400, {"error": "invalid_media_uri"})
+        retry_after = rate_retry_after(read=True)
+        if retry_after:
+            return self.send_json(429, {"error": "rate_limited"}, {"Retry-After": str(retry_after)})
+        try:
+            req = Request(MATRIX_BASE_URL + "/_matrix/client/v1/media/download/" +
+                          quote(server, safe="") + "/" + quote(media_id, safe=""),
+                          headers={"Authorization": token})
+            # Disable redirects so session credentials cannot leave Synapse.
+            from urllib.request import build_opener, HTTPRedirectHandler
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            with build_opener(NoRedirect()).open(req, timeout=60) as response:
+                data = response.read(20 * 1024 * 1024 + 1)
+            if len(data) > 20 * 1024 * 1024:
+                return self.send_json(413, {"error": "media_too_large"})
+        except HTTPError as exc:
+            return self.send_json(exc.code if exc.code in (401, 403, 404, 429) else 502,
+                                  {"error": "matrix_download_failed"})
+        except OSError:
+            return self.send_json(502, {"error": "matrix_download_failed"})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", "attachment")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def user_joined_rooms(self):
         """Return only rooms joined by the requesting Matrix session."""
         token = self.headers.get("Authorization", "")
@@ -952,6 +989,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": "ok", "mode": "multi-user-migration"})
             return
         if not MATRIX_ACCESS_TOKEN:
+            media = re.fullmatch(r"/api/v1/media/download/([^/]+)/([^/]+)", parsed.path)
+            if media:
+                return self.user_download_media(unquote(media.group(1)), unquote(media.group(2)))
             if parsed.path == "/api/v1/joined-rooms":
                 return self.user_joined_rooms()
             history = re.fullmatch(r"/api/v1/rooms/([^/]+)/messages", parsed.path)
