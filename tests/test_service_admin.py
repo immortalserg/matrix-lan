@@ -67,10 +67,14 @@ class AdminHistoryTests(unittest.TestCase):
 
     def test_allowed_room(self):
         payload = {"chunk": [{"type": "m.room.message"}], "end": "next"}
-        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, payload)]) as req:
+        with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {"access_token": "temporary"}), (200, payload), (200, {})]) as req:
             self.handler.admin_room_messages("@user:test.local", "!room:test.local")
             self.handler.send_json.assert_called_once_with(200, payload)
-            self.assertEqual(req.call_count, 2)
+            self.assertEqual(req.call_count, 4)
+            self.assertIn("/login", req.call_args_list[1].args[0])
+            self.assertTrue(req.call_args_list[2].args[0].startswith("/_matrix/client/v3/rooms/"))
+            self.assertEqual(req.call_args_list[2].kwargs["token"], "temporary")
+            req.assert_called_with("/_matrix/client/v3/logout", {}, token="temporary")
             self.assertIn("admin_read_messages", self.cur.execute.call_args.args[1])
 
 if __name__ == "__main__":
