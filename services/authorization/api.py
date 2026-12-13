@@ -173,6 +173,36 @@ class Handler(BaseHTTPRequestHandler):
         except (psycopg2.Error, OSError):
             return self.send_json(503, {"error": "backend_unavailable"})
 
+    def admin_user_rooms(self, target):
+        """Use a dedicated server credential, never a user's password or token."""
+        from contextlib import closing
+        from urllib.parse import quote
+        try:
+            with closing(psycopg2.connect(DSN)) as conn:
+                with conn:
+                    actor = self.superuser(conn)
+                    if len(target) > 255 or not target.startswith("@"):
+                        return self.send_json(400, {"error": "invalid_target"})
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
+                        if not cur.fetchone():
+                            return self.send_json(404, {"error": "unknown_user"})
+                        credential = os.environ.get("SYNAPSE_ADMIN_ACCESS_TOKEN", "")
+                        if not credential:
+                            return self.send_json(503, {"error": "admin_backend_not_configured"})
+                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
+                                    (actor, target, "admin_read_rooms"))
+                status, result = request("/_synapse/admin/v1/users/" +
+                                         quote(target, safe="") + "/joined_rooms",
+                                         token=credential)
+                if status != 200 or not isinstance(result.get("joined_rooms"), list):
+                    return self.send_json(502, {"error": "admin_room_list_failed"})
+                return self.send_json(200, {"user_id": target, "joined_rooms": result["joined_rooms"]})
+        except PermissionError:
+            return self.send_json(403, {"error": "forbidden"})
+        except (psycopg2.Error, OSError, ValueError):
+            return self.send_json(503, {"error": "backend_unavailable"})
+
     def list_audit(self):
         """Read administrative activity without exposing credentials or messages."""
         from contextlib import closing
@@ -208,6 +238,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(503, {"error": "backend_unavailable"})
 
     def do_GET(self):
+        from urllib.parse import unquote
+        rooms = re.fullmatch(r"/api/admin/users/([^/]+)/rooms", urlsplit(self.path).path)
+        if rooms:
+            return self.admin_user_rooms(unquote(rooms.group(1)))
         if urlsplit(self.path).path == "/api/admin/audit":
             return self.list_audit()
         if urlsplit(self.path).path == "/api/admin/bridge-accounts":
