@@ -291,6 +291,7 @@ async function showAdminHistory(mxid) {
         const option = Array.from(rooms.options).find(v => v.value === selected);
         if (option) option.textContent = data.name || data.canonical_alias || selected;
         metadata.textContent = [
+          data.platform_hints?.length ? "Платформа (предположительно): " + data.platform_hints.join(", ") : "Платформа не определена",
           data.encrypted ? "Зашифровано" : "",
           "Участников: " + (data.joined_members ?? "—"),
           data.members_available ? data.members.join(", ") + (data.members_truncated ? " …" : "") : "Список участников недоступен"
