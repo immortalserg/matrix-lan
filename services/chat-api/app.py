@@ -878,12 +878,36 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as exc:
             self.send_json(exc.status, {"error": exc.code})
 
+    def user_joined_rooms(self):
+        """Return only rooms joined by the requesting Matrix session."""
+        token = self.headers.get("Authorization", "")
+        if not token.startswith("Bearer ") or not token[7:]:
+            return self.send_json(401, {"error": "unauthorized"})
+        try:
+            status, data = json_request(
+                MATRIX_BASE_URL + "/_matrix/client/v3/joined_rooms",
+                "GET", {"Authorization": token}, timeout=30)
+            if status != 200:
+                return self.send_json(401 if status in (401, 403) else 502,
+                                      {"error": "matrix_room_list_failed"})
+            rooms = data.get("joined_rooms")
+            if not isinstance(rooms, list) or any(
+                not isinstance(room, str) or not room.startswith("!")
+                for room in rooms
+            ):
+                return self.send_json(502, {"error": "invalid_matrix_response"})
+            return self.send_json(200, {"joined_rooms": rooms})
+        except UpstreamError as exc:
+            return self.send_json(exc.status, {"error": exc.code})
+
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         if parsed.path == "/api/healthz":
             self.send_json(200, {"status": "ok", "mode": "multi-user-migration"})
             return
         if not MATRIX_ACCESS_TOKEN:
+            if parsed.path == "/api/v1/joined-rooms":
+                return self.user_joined_rooms()
             if parsed.path != "/api/v1/accounts":
                 self.send_json(503, {"error": "endpoint_pending_multi_user_migration"})
                 return
