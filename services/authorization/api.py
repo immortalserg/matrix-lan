@@ -416,8 +416,21 @@ class Handler(BaseHTTPRequestHandler):
                 params = {"dir": "b", "limit": limit}
                 if cursor:
                     params["from"] = cursor
-                status, result = request("/_synapse/admin/v1/rooms/" + quote(room, safe="") +
-                                         "/messages?" + urlencode(params), token=credential)
+                # Use the standard client history API with a short-lived
+                # Synapse admin-issued token for the selected local user.
+                status, login = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/login",
+                                        {"valid_until_ms": int(time.time() * 1000) + 60000}, token=credential)
+                temporary = login.get("access_token") if isinstance(login, dict) else None
+                if status != 200 or not isinstance(temporary, str) or not temporary:
+                    return self.send_json(502, {"error": "admin_session_failed"})
+                try:
+                    status, result = request("/_matrix/client/v3/rooms/" + quote(room, safe="") +
+                                             "/messages?" + urlencode(params), token=temporary)
+                finally:
+                    try:
+                        request("/_matrix/client/v3/logout", {}, token=temporary)
+                    except (OSError, ValueError):
+                        pass
                 if status != 200 or not isinstance(result.get("chunk"), list):
                     return self.send_json(502, {"error": "admin_messages_failed"})
                 return self.send_json(200, result)
