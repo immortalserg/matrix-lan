@@ -292,6 +292,7 @@ async function showAdminHistory(mxid) {
         if (option) option.textContent = data.name || data.canonical_alias || selected;
         metadata.textContent = [
           data.platform_hints?.length ? "Платформа (предположительно): " + data.platform_hints.join(", ") : "Платформа не определена",
+          data.bridge_info?.length ? "Данные моста: " + data.bridge_info.map(b => [b.protocol_id, b.channel_name || b.channel_id].filter(Boolean).join(": ")).join(", ") : "",
           data.candidate_accounts?.length ? "Возможные аккаунты: " + data.candidate_accounts.map(a => a.bridge + ": " + a.login_id + " (" + a.status + ")").join(", ") : "Привязка аккаунта не подтверждена",
           data.encrypted ? "Зашифровано" : "",
           "Участников: " + (data.joined_members ?? "—"),
