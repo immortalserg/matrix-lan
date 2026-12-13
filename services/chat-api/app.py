@@ -1133,8 +1133,39 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "invalid_json"})
         text = payload.get("text") if isinstance(payload, dict) else None
         txn = payload.get("txn_id") if isinstance(payload, dict) else None
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
-            return self.send_json(400, {"error": "invalid_text"})
+        attachment = payload.get("attachment") if isinstance(payload, dict) else None
+        if attachment is None:
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
+                return self.send_json(400, {"error": "invalid_text"})
+            content = {"msgtype": "m.text", "body": text}
+        else:
+            if not isinstance(attachment, dict):
+                return self.send_json(400, {"error": "invalid_attachment"})
+            uri = attachment.get("url")
+            name = attachment.get("name")
+            kind = attachment.get("msgtype", "m.file")
+            if not isinstance(uri, str) or not re.fullmatch(r"mxc://[A-Za-z0-9.:\-\[\]]+/[A-Za-z0-9_-]{1,255}", uri):
+                return self.send_json(400, {"error": "invalid_media_uri"})
+            if not isinstance(name, str) or not 0 < len(name) <= 255 or any(ord(c) < 32 or c in "/\\" for c in name):
+                return self.send_json(400, {"error": "invalid_filename"})
+            if kind not in ("m.file", "m.image", "m.video", "m.audio"):
+                return self.send_json(400, {"error": "invalid_media_type"})
+            content = {"msgtype": kind, "body": name, "url": uri}
+            info = attachment.get("info", {})
+            if not isinstance(info, dict):
+                return self.send_json(400, {"error": "invalid_media_info"})
+            safe_info = {}
+            for key in ("size", "w", "h", "duration"):
+                if key in info:
+                    if type(info[key]) is not int or not 0 <= info[key] <= 2**53-1:
+                        return self.send_json(400, {"error": "invalid_media_info"})
+                    safe_info[key] = info[key]
+            if "mimetype" in info:
+                mime = info["mimetype"]
+                if not isinstance(mime, str) or not re.fullmatch(r"[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+", mime) or len(mime) > 127:
+                    return self.send_json(400, {"error": "invalid_media_info"})
+                safe_info["mimetype"] = mime
+            content["info"] = safe_info
         if not isinstance(txn, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", txn):
             return self.send_json(400, {"error": "invalid_transaction_id"})
         headers = {"Authorization": token}
@@ -1159,7 +1190,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(502, {"error": "encryption_state_unavailable"})
             status, result = json_request(
                 room_path + "/send/m.room.message/" + quote(txn, safe=""),
-                "PUT", headers, body={"msgtype": "m.text", "body": text}, timeout=30)
+                "PUT", headers, body=content, timeout=30)
             if status != 200:
                 return self.send_json(status if status in (401, 403, 404, 429) else 502,
                                       {"error": "matrix_send_failed"})
