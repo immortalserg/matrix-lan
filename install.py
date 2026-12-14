@@ -541,7 +541,7 @@ def compose_spec(settings, tokens):
         if name in services:
             services[name]['volumes'] = [f'./state/{bridge}:/data']
     if 'mautrix-twitter' in services:
-        services['mautrix-twitter']['image'] = 'dock.mau.dev/mautrix/twitter@sha256:0276d454df0bed3713610a8c6eef1470245f531dd2aee35ad6084dd0332621b7'
+        services['mautrix-twitter']['image'] = 'dock.mau.dev/mautrix/twitter@sha256:0d9a50b02d9cef28b39ad9460846b42c20bf916c1d7c4b70840defc9d2746ac4'
     for bridge in ('accounts', 'imo'):
         name = 'matrix-' + bridge
         if name in services: services[name]['volumes'] = [f'./state/{bridge}:/data']

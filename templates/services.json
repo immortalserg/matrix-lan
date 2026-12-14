@@ -135,7 +135,7 @@
     }
   },
   "mautrix-linkedin": {
-    "image": "dock.mau.dev/mautrix/linkedin@sha256:c6d885f92aed640fa95cf573d383e91c6eecab3ce63183bb246efd27852bdca6",
+    "image": "dock.mau.dev/mautrix/linkedin@sha256:bfd2ddcd2572a092b3bb4a34b448da913392ff88d38284cba775b3325585a665",
     "user": "10001:10001",
     "entrypoint": [
       "/usr/bin/mautrix-linkedin"

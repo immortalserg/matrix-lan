@@ -1,12 +1,12 @@
 # Build from runtime/build (the parent of this directory).
 # Initial shared runtime; Alpine binaries and native WeChat require separate
 # compatibility work before this image replaces the existing services.
-FROM dock.mau.dev/mautrix/signal:latest AS signal
+FROM dock.mau.dev/mautrix/signal:latest@sha256:69f4efa37aaf20f1d4e2d579872b8c09496be3161e70c248193b11f93779157c AS signal
 FROM dock.mau.dev/mautrix/whatsapp:v26.10 AS whatsapp
 FROM dock.mau.dev/mautrix/telegram:v26.10 AS telegram
 FROM dock.mau.dev/mautrix/meta:ig-v26.10 AS instagram
-FROM dock.mau.dev/mautrix/twitter@sha256:0276d454df0bed3713610a8c6eef1470245f531dd2aee35ad6084dd0332621b7 AS twitter
-FROM dock.mau.dev/mautrix/linkedin@sha256:c6d885f92aed640fa95cf573d383e91c6eecab3ce63183bb246efd27852bdca6 AS linkedin
+FROM dock.mau.dev/mautrix/twitter@sha256:0d9a50b02d9cef28b39ad9460846b42c20bf916c1d7c4b70840defc9d2746ac4 AS twitter
+FROM dock.mau.dev/mautrix/linkedin@sha256:bfd2ddcd2572a092b3bb4a34b448da913392ff88d38284cba775b3325585a665 AS linkedin
 FROM golang:1-alpine3.24 AS facebook
 RUN apk add --no-cache git ca-certificates build-base olm-dev
 WORKDIR /build
