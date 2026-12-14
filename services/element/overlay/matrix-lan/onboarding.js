@@ -88,7 +88,6 @@ $("logout").addEventListener("click", async () => {
   clearTimeout(bridgePoll);
   $("bridge-inventory")?.replaceChildren();
   $("account-inventory")?.remove();
-  $("audit-inventory")?.remove();
   $("admin-history")?.remove();
   $("admin-content").hidden = true;
   if (previous) {
@@ -384,51 +383,6 @@ async function showAdminHistory(mxid) {
     if (active()) status.textContent = "Ошибка: " + error.message;
   }
 }
-async function refreshAudit() {
-  const session = token;
-  let panel = $("audit-inventory");
-  if (!panel) {
-    panel = document.createElement("section");
-    panel.id = "audit-inventory";
-    const title = document.createElement("h2");
-    title.textContent = "Журнал административных действий";
-    const target = document.createElement("input");
-    target.placeholder = "Matrix ID пользователя (необязательно)";
-    const reload = document.createElement("button");
-    reload.type = "button";
-    reload.textContent = "Обновить журнал";
-    const status = document.createElement("p");
-    status.setAttribute("role", "status");
-    const rows = document.createElement("ul");
-    panel.append(title, target, reload, status, rows);
-    panel.load = async () => {
-      const current = token;
-      if (!current || reload.disabled) return;
-      reload.disabled = true;
-      try {
-        const query = new URLSearchParams({limit: "100"});
-        if (target.value.trim()) query.set("target", target.value.trim());
-        const result = await api("/api/admin/audit?" + query);
-        if (current !== token || !panel.isConnected) return;
-        const items = result.audit.map(entry => {
-          const li = document.createElement("li");
-          li.textContent = new Date(entry.created_at).toLocaleString() + " — " +
-            entry.actor_mxid + " → " + entry.target_mxid + " — " + entry.action +
-            (entry.old_role || entry.new_role ? " (" + (entry.old_role || "—") +
-              " → " + (entry.new_role || "—") + ")" : "");
-          return li;
-        });
-        rows.replaceChildren(...items);
-        status.textContent = items.length ? "Записей: " + items.length : "Нет записей";
-      } catch (error) {
-        if (current === token) status.textContent = "Журнал недоступен: " + error.message;
-      } finally { reload.disabled = false; }
-    };
-    reload.addEventListener("click", () => panel.load());
-    $("admin-content").append(panel);
-  }
-  if (session === token) await panel.load();
-}
 async function refresh() {
   const [users, invites] = await Promise.all([api("/api/admin/users"),api("/api/admin/invites")]);
   let panel = $("bridge-inventory");
@@ -564,14 +518,13 @@ async function refresh() {
     panel.append(document.createTextNode("Каталог недоступен: " + error.message));
   }
   await refreshAccounts();
-  await refreshAudit();
   $("users").replaceChildren();
   for (const user of users.users) {
     const li = document.createElement("li");
     const name = document.createElement("span");
     name.textContent = user.mxid + " — ";
     const select = document.createElement("select");
-    for (const role of ["user","admin","superuser"]) {
+    for (const role of ["user","superuser"]) {
       const option = document.createElement("option");
       option.value = role; option.textContent = role; option.selected = user.role === role;
       select.append(option);

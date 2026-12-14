@@ -249,8 +249,6 @@ class Handler(BaseHTTPRequestHandler):
                         credential = service_admin_token()
                         if not credential:
                             return self.send_json(503, {"error": "admin_backend_not_configured"})
-                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
-                                    (actor, target, "admin_read_rooms"))
                 status, result = request("/_synapse/admin/v1/users/" +
                                          quote(target, safe="") + "/joined_rooms",
                                          token=credential)
@@ -277,7 +275,6 @@ class Handler(BaseHTTPRequestHandler):
                             return self.send_json(404, {"error": "unknown_user"})
                         cur.execute("SELECT bridge,login_id,account_status FROM matrix_lan_bridge_accounts WHERE owner_mxid=%s ORDER BY bridge,login_id", (target,))
                         accounts = cur.fetchall()
-                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)", (actor, target, "admin_read_room_details"))
             credential = service_admin_token()
             status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
             if status != 200 or not isinstance(inventory.get("joined_rooms"), list):
@@ -354,7 +351,6 @@ class Handler(BaseHTTPRequestHandler):
                         cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
                         if not cur.fetchone():
                             return self.send_json(404, {"error": "unknown_user"})
-                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)", (actor, target, "admin_download_attachment"))
             credential = service_admin_token()
             status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
             if status != 200 or not isinstance(inventory.get("joined_rooms"), list):
@@ -417,8 +413,6 @@ class Handler(BaseHTTPRequestHandler):
                         cur.execute("SELECT 1 FROM matrix_lan_users WHERE mxid=%s", (target,))
                         if not cur.fetchone():
                             return self.send_json(404, {"error": "unknown_user"})
-                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
-                                    (actor, target, "admin_read_messages"))
                 credential = service_admin_token()
                 status, inventory = request("/_synapse/admin/v1/users/" + quote(target, safe="") + "/joined_rooms", token=credential)
                 if status != 200 or not isinstance(inventory.get("joined_rooms"), list):
@@ -453,40 +447,6 @@ class Handler(BaseHTTPRequestHandler):
         except (psycopg2.Error, OSError):
             return self.send_json(503, {"error": "backend_unavailable"})
 
-    def list_audit(self):
-        """Read administrative activity without exposing credentials or messages."""
-        from contextlib import closing
-        from urllib.parse import parse_qs
-        try:
-            query = parse_qs(urlsplit(self.path).query)
-            limit = int(query.get("limit", ["100"])[0])
-            if not 1 <= limit <= 500:
-                raise ValueError("Invalid limit")
-            target = query.get("target", [None])[0]
-            if target is not None and (len(target) > 255 or not target.startswith("@")):
-                raise ValueError("Invalid target")
-            with closing(psycopg2.connect(DSN)) as conn:
-                self.superuser(conn)
-                with conn.cursor() as cur:
-                    sql = """SELECT actor_mxid,target_mxid,action,old_role,new_role,created_at
-                             FROM matrix_lan_audit"""
-                    if target is not None:
-                        cur.execute(sql + " WHERE target_mxid=%s ORDER BY created_at DESC LIMIT %s",
-                                    (target, limit))
-                    else:
-                        cur.execute(sql + " ORDER BY created_at DESC LIMIT %s", (limit,))
-                    rows = [{"actor_mxid": actor, "target_mxid": subject,
-                             "action": action, "old_role": old, "new_role": new,
-                             "created_at": created.isoformat()}
-                            for actor, subject, action, old, new, created in cur.fetchall()]
-            return self.send_json(200, {"audit": rows})
-        except PermissionError:
-            return self.send_json(403, {"error": "forbidden"})
-        except ValueError:
-            return self.send_json(400, {"error": "invalid_query"})
-        except (psycopg2.Error, OSError):
-            return self.send_json(503, {"error": "backend_unavailable"})
-
     def do_GET(self):
         from urllib.parse import unquote
         details = re.fullmatch(r"/api/admin/users/([^/]+)/rooms/([^/]+)/details", urlsplit(self.path).path)
@@ -501,8 +461,6 @@ class Handler(BaseHTTPRequestHandler):
         rooms = re.fullmatch(r"/api/admin/users/([^/]+)/rooms", urlsplit(self.path).path)
         if rooms:
             return self.admin_user_rooms(unquote(rooms.group(1)))
-        if urlsplit(self.path).path == "/api/admin/audit":
-            return self.list_audit()
         if urlsplit(self.path).path == "/api/admin/bridge-accounts":
             return self.list_bridge_accounts()
         path = urlsplit(self.path).path
@@ -557,14 +515,10 @@ class Handler(BaseHTTPRequestHandler):
     def bridge_logs(self, bridge_id):
         try:
             with psycopg2.connect(DSN) as conn:
-                actor = self.superuser(conn)
+                self.superuser(conn)
                 with open("/app/bridge-catalog.json", encoding="utf-8") as source:
                     if not any(b["id"] == bridge_id for b in json.load(source)["bridges"]):
                         return self.send_json(404, {"error": "bridge_unknown"})
-                # Audit access without copying log content into the audit table.
-                with conn.cursor() as cur:
-                    cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
-                                (actor, bridge_id, "bridge_logs_read"))
             root = "/var/log/matrix-bridges"
             fd = os.open(root + "/" + bridge_id + ".log",
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -690,8 +644,6 @@ class Handler(BaseHTTPRequestHandler):
                         requested_by=EXCLUDED.requested_by,requested_at=now()
                         RETURNING generation""", (bridge_id, actor))
                     generation = cur.fetchone()[0]
-                    cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)",
-                                (actor, bridge_id, "bridge_restart_requested"))
                 conn.commit()
             return self.send_json(202, {"generation": str(generation), "status": "queued"})
         except PermissionError:
@@ -783,8 +735,6 @@ class Handler(BaseHTTPRequestHandler):
                     if any(row["id"] == login_id for row in logins):
                         return self.send_json(409, {"error": "account_still_connected"})
                     release(conn, actor, bridge, login_id)
-                    with conn.cursor() as cur:
-                        cur.execute("INSERT INTO matrix_lan_audit (actor_mxid,target_mxid,action) VALUES (%s,%s,%s)", (actor, owner, "bridge_account_release:" + bridge))
             return self.send_json(200, {"released": True})
         except PermissionError:
             return self.send_json(403, {"error": "forbidden"})
