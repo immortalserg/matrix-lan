@@ -7,6 +7,8 @@ import os
 import re
 import sqlite3
 
+from pg_schema import schema_from_env
+
 
 def connect(path):
     dsn = os.getenv("BRIDGE_SQL_DSN") or os.getenv("BRIDGE_STORAGE_DSN")
@@ -16,7 +18,8 @@ def connect(path):
         return db
     if path.exists():
         raise RuntimeError("Existing SQLite database requires explicit migration")
-    schema = imo_schema(path) if os.getenv('IMO_DATA') and path.name == 'bridge.sqlite3' else None
+    # IMO keeps one schema per login; every other bridge uses its own schema.
+    schema = imo_schema(path) if os.getenv('IMO_DATA') and path.name == 'bridge.sqlite3' else schema_from_env()
     return PostgresConnection(dsn, schema=schema)
 
 

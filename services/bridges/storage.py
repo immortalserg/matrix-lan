@@ -1,7 +1,8 @@
 """Shared PostgreSQL storage for bridge-owned JSON documents.
 
-Each bridge must use its own database credentials. No implicit SQLite
-migration or fallback is performed.
+All bridges share one database and role; BRIDGE_DB_SCHEMA selects the schema
+that holds this bridge's tables. No implicit SQLite migration or fallback is
+performed.
 """
 import json
 from contextlib import contextmanager, closing
@@ -9,22 +10,25 @@ from contextlib import contextmanager, closing
 import psycopg2
 from psycopg2.extras import Json
 
+from pg_schema import connection_options, schema_from_env
+
 
 class ConflictError(RuntimeError):
     """The document was changed by another writer."""
 
 
 class DocumentStore:
-    def __init__(self, dsn):
+    def __init__(self, dsn, schema=None):
         if not dsn:
-            raise ValueError("A bridge-specific PostgreSQL DSN is required")
+            raise ValueError("A PostgreSQL DSN is required")
         self.dsn = dsn
+        self.schema = schema if schema is not None else schema_from_env()
 
     @contextmanager
     def transaction(self):
         with closing(psycopg2.connect(
             self.dsn, connect_timeout=5,
-            options="-c statement_timeout=10000 -c lock_timeout=5000"
+            options=connection_options(self.schema)
         )) as connection:
             with connection:
                 with connection.cursor() as cursor:
@@ -32,6 +36,10 @@ class DocumentStore:
 
     def initialize(self):
         with self.transaction() as cursor:
+            if self.schema:
+                from psycopg2 import sql
+                cursor.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(
+                    sql.Identifier(self.schema)))
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS bridge_documents (
                     namespace TEXT NOT NULL,

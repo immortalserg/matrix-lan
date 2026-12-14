@@ -32,6 +32,12 @@ sudo bash docker-install.sh start
 
 Управление процессами и настройками осуществляется через веб-панель. Telegram требует api_id и api_hash, полученные на https://my.telegram.org/. Не все мосты пока подтверждены функциональными тестами.
 
+## База данных
+
+Один PostgreSQL 16: одна роль и одна база `matrix_lan`. Synapse и таблицы авторизации лежат
+в схеме `public`, каждый мост — в своей схеме. Подробности, что проверено и что нет:
+[docs/postgresql-migration.md](docs/postgresql-migration.md).
+
 ## Диагностика
 
 ```bash

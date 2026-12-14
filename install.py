@@ -8,12 +8,10 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
@@ -32,7 +30,13 @@ REGISTRATION_FOR = {
 }
 UNIFIED_POSTGRES_CANDIDATES = ('facebook', 'instagram', 'twitter', 'tiktok', 'email')
 PYTHON_POSTGRES_CANDIDATES = ('threads', 'ok', 'vk', 'taobao', 'pinduoduo', 'imo', 'wechat')
-POSTGRES_ROLES = ('synapse', 'whatsapp', 'telegram', 'linkedin', 'signal', 'authorization', *UNIFIED_POSTGRES_CANDIDATES, *PYTHON_POSTGRES_CANDIDATES)
+# One PostgreSQL role and one database serve the whole home installation.
+# Synapse and the authorization tables use the default "public" schema; every
+# bridge keeps its tables in a schema named after it, selected by search_path.
+DB_USER = 'matrix_lan'
+DB_NAME = 'matrix_lan'
+BRIDGE_SCHEMAS = ('whatsapp', 'telegram', 'linkedin', 'signal',
+                  *UNIFIED_POSTGRES_CANDIDATES, *PYTHON_POSTGRES_CANDIDATES)
 SECRET_PATTERN = re.compile(r'__SECRET_[A-Z0-9_]+__')
 SOURCE_TOKEN = re.compile(r'__(?:MATRIX_OWNER|PUBLIC_ORIGIN|PUBLIC_ORIGIN_RE|SERVER_NAME|SERVER_RE)__')
 
@@ -71,13 +75,41 @@ def compose(runtime, *args, **kwargs):
                     '-f', str(runtime / 'compose.yaml'), *args], **kwargs)
 
 
+def database_uri(tokens, scheme='postgres', schema=None):
+    """URI of the shared database. The generated password is hex, so it is URL-safe.
+
+    Go bridges select their schema through the ``search_path`` runtime
+    parameter; Python bridges receive the schema in BRIDGE_DB_SCHEMA instead.
+    """
+    uri = f'{scheme}://{DB_USER}:{tokens["__SECRET_POSTGRES__"]}@db:5432/{DB_NAME}?sslmode=disable'
+    return uri + (f'&search_path={schema}' if schema else '')
+
+
+def database_init_sql():
+    """Idempotent SQL for the shared database: bridge schemas and authorization tables."""
+    statements = [f'CREATE SCHEMA IF NOT EXISTS "{schema}";' for schema in BRIDGE_SCHEMAS]
+    statements.append((SOURCE / 'authorization' / 'schema.sql').read_text(encoding='utf-8'))
+    return '\n'.join(statements) + '\n'
+
+
+def ensure_database(runtime):
+    """Apply the idempotent SQL inside the running database container.
+
+    PostgreSQL entrypoint scripts run only for an empty data directory, so this
+    also covers volumes created before a schema was added.
+    """
+    compose(runtime, 'up', '-d', '--wait', 'db')
+    compose(runtime, 'exec', '-T', 'db', 'psql', '-U', DB_USER, '-d', DB_NAME,
+            '-v', 'ON_ERROR_STOP=1', '-q', input=database_init_sql().encode('utf-8'))
+
+
 def unified_preflight(runtime):
-    """Build and check the candidate without starting or replacing live services."""
-    candidate = runtime / 'compose.yaml'
-    if not candidate.is_file():
-        raise ValueError('Unified candidate missing; prepare a fresh runtime first.')
+    """Build and check the matrix-bridges image without starting any service."""
+    compose_file = runtime / 'compose.yaml'
+    if not compose_file.is_file():
+        raise ValueError('compose.yaml is missing; run prepare first.')
     prefix = ['docker', 'compose', '--project-directory', str(runtime),
-              '-f', str(candidate)]
+              '-f', str(compose_file)]
     command([*prefix, 'config', '--quiet'])
     command([*prefix, 'build', 'matrix-bridges'])
     command([*prefix, 'run', '--rm', '--no-deps', 'matrix-bridges', '--preflight'])
@@ -135,8 +167,7 @@ def choose_setup(args):
     for template in TEMPLATES.rglob('*'):
         if template.is_file():
             secret_keys.update(SECRET_PATTERN.findall(template.read_text(encoding='utf-8')))
-    secret_keys.update({'__SECRET_API_BEARER__', '__SECRET_WECHAT_NATIVE__', '__SECRET_POSTGRES__',
-                        *(f'__SECRET_DB_{role.upper()}__' for role in POSTGRES_ROLES)})
+    secret_keys.update({'__SECRET_API_BEARER__', '__SECRET_WECHAT_NATIVE__', '__SECRET_POSTGRES__'})
     return {'host': args.host, 'bind': args.bind, 'port': args.port, 'project': args.project,
             'owner': args.owner, 'services': selected, 'telegram': telegram, 'cbmrs_origin': args.cbmrs_origin,
             'password': secrets.token_urlsafe(27), 'owner_token': '',
@@ -181,15 +212,19 @@ def build_contexts(runtime, tokens):
 
 
 def unified_process_manifest(layout, settings, tokens):
-    """Generate launch commands for staged bridges; preflight gates startup."""
+    """Generate launch commands for the bridges run by the matrix-bridges container.
+
+    Bridges taken from Alpine images are started through launchers that the
+    bridges image generates at build time (services/bridges/make-launchers.sh).
+    """
     binaries = {
-        'whatsapp': '/opt/bridge-roots/whatsapp/usr/bin/mautrix-whatsapp',
-        'telegram': '/opt/bridge-roots/telegram/usr/bin/mautrix-telegram',
-        'facebook': '/opt/bridge-roots/instagram/usr/bin/mautrix-facebook',
-        'instagram': '/opt/bridge-roots/instagram/usr/bin/mautrix-meta',
-        'signal': '/opt/bridge-roots/signal/usr/bin/mautrix-signal',
-        'twitter': '/opt/bridge-roots/twitter/usr/bin/mautrix-twitter',
-        'linkedin': '/opt/bridge-roots/linkedin/usr/bin/mautrix-linkedin',
+        'whatsapp': '/usr/local/bin/bridge-whatsapp',
+        'telegram': '/usr/local/bin/bridge-telegram',
+        'facebook': '/usr/local/bin/bridge-facebook',
+        'instagram': '/usr/local/bin/bridge-instagram',
+        'signal': '/usr/local/bin/bridge-signal',
+        'twitter': '/usr/local/bin/bridge-twitter',
+        'linkedin': '/usr/local/bin/bridge-linkedin',
         'email': '/usr/local/bin/matrimail',
         'tiktok': '/usr/local/bin/matrix-tiktok',
     }
@@ -217,18 +252,15 @@ def unified_process_manifest(layout, settings, tokens):
                 env['IMO_DATA'] = cwd
             if name == 'wechat':
                 env['WECHAT_DATA'] = cwd
-        if name in (*SOCIAL, *SHOPPING):
-            env['BRIDGE_STORAGE_DSN'] = (
-                'postgresql://' + name + ':' +
-                tokens['__SECRET_DB_' + name.upper() + '__'] +
-                '@db:5432/' + name + '?sslmode=disable')
-        if name in ('imo', 'wechat'):
-            env['BRIDGE_SQL_DSN'] = (
-                'postgresql://' + name + ':' +
-                tokens['__SECRET_DB_' + name.upper() + '__'] +
-                '@db:5432/' + name + '?sslmode=disable')
-        if name == 'imo':
-            env['BRIDGE_STORAGE_DSN'] = env['BRIDGE_SQL_DSN']
+        if name in PYTHON_POSTGRES_CANDIDATES:
+            # Same database and role for every bridge; BRIDGE_DB_SCHEMA keeps
+            # each bridge's tables in its own schema.
+            dsn = database_uri(tokens, 'postgresql')
+            env['BRIDGE_DB_SCHEMA'] = name
+            if name in (*SOCIAL, *SHOPPING, 'imo'):
+                env['BRIDGE_STORAGE_DSN'] = dsn
+            if name in ('imo', 'wechat'):
+                env['BRIDGE_SQL_DSN'] = dsn
         if spec['legacy_service'] not in settings['services'] and name != 'signal':
             continue
         manifest[name] = {
@@ -241,7 +273,11 @@ def unified_process_manifest(layout, settings, tokens):
 
 
 def prepare_unified_layout(runtime, settings, tokens):
-    """Stage unified configuration separately; never change active legacy routes."""
+    """Render per-bridge files under state/unified and return the Compose model.
+
+    One matrix-bridges container runs every bridge; the per-bridge Compose
+    services are removed from the model and from the dependencies of the rest.
+    """
     from bridge_layout import BridgeLayout
     layout = BridgeLayout(load(TEMPLATES / 'bridge-processes.json'))
     target = runtime / 'state' / 'unified'
@@ -264,10 +300,7 @@ def prepare_unified_layout(runtime, settings, tokens):
                 # Candidate for fresh installations only. Never migrate or
                 # overwrite an existing SQLite database automatically.
                 config['database']['type'] = 'postgres'
-                config['database']['uri'] = (
-                    'postgres://' + bridge + ':' +
-                    tokens['__SECRET_DB_' + bridge.upper() + '__'] +
-                    '@db:5432/' + bridge + '?sslmode=disable')
+                config['database']['uri'] = database_uri(tokens, schema=bridge)
             write(directory / 'config.yaml', layout.config(bridge, config), 10001)
         elif bridge in (*SOCIAL, *SHOPPING):
             family = 'social' if bridge in SOCIAL else 'shopping'
@@ -303,51 +336,37 @@ def prepare_unified_layout(runtime, settings, tokens):
     homeserver['app_service_config_files'] = registrations
     write(synapse_target / 'homeserver.yaml', homeserver, 991)
 
-    # Separate credentials file; never embed the database password in Compose.
-    write(target / 'manager.env',
-          'MATRIX_BRIDGES_DSN=postgresql://authorization:' +
-          tokens['__SECRET_DB_AUTHORIZATION__'] + '@db:5432/postgres\n')
+    # The database password goes into an env file, never into Compose itself.
+    write(target / 'manager.env', 'MATRIX_BRIDGES_DSN=' + database_uri(tokens, 'postgresql') + '\n')
 
-    # Build-only candidate: do not register or route traffic to unverified bridges.
-    candidate = {
+    # Build a complete Compose model rather than an overlay: an overlay cannot
+    # remove the per-bridge services and the dependencies that point at them.
+    compose_model = compose_spec(settings, tokens)
+    services = compose_model['services']
+    legacy = {spec['legacy_service'] for spec in layout.bridges.values()}
+    for service in legacy:
+        services.pop(service, None)
+    unified = {
         'image': settings['project'] + '-bridges:local',
         'build': {'context': './build', 'dockerfile': 'bridges/Dockerfile'},
         'user': '10001:10001',
         'init': True,
-        'profiles': ['unified-preview'],
         'env_file': ['./state/unified/manager.env'],
-        'depends_on': {'db': {'condition': 'service_healthy'}},
-        'restart': 'no',
+        'depends_on': {
+            'db': {'condition': 'service_healthy'},
+            'synapse': {'condition': 'service_started'},
+        },
+        'restart': 'unless-stopped',
         'cap_drop': ['ALL'],
         'security_opt': ['no-new-privileges:true'],
         'shm_size': '1gb',
+        # Only the individual bridge directories are mounted, not the manager
+        # env file or the Synapse configuration that sit next to them.
         'volumes': [
-            './state/unified:/data/bridges:rw',
             './state/unified/processes.json:/etc/matrix-bridges/processes.json:ro',
             './state/bridge-logs:/var/log/matrix-bridges:rw',
         ],
     }
-
-    # Generate a complete alternative Compose model, not an overlay: overlays
-    # cannot reliably remove the old services and their dependencies.
-    alternative = compose_spec(settings, tokens)
-    services = alternative['services']
-    legacy = {spec['legacy_service'] for spec in layout.bridges.values()}
-    for service in legacy:
-        services.pop(service, None)
-    unified = dict(candidate)
-    unified.pop('profiles')
-    unified['restart'] = 'unless-stopped'
-    unified['depends_on'] = {
-        'db': {'condition': 'service_healthy'},
-        'synapse': {'condition': 'service_started'},
-    }
-    # Mount only individual bridge directories, not manager credentials or
-    # the staged Synapse configuration.
-    unified['volumes'] = [
-        mount for mount in candidate['volumes']
-        if mount != './state/unified:/data/bridges:rw'
-    ]
     for bridge in layout.bridges:
         if (target / bridge).is_dir():
             unified['volumes'].append(
@@ -403,10 +422,7 @@ def prepare_unified_layout(runtime, settings, tokens):
     caddy_path = target / 'Caddyfile'
     write(caddy_path, caddy_path.read_text(encoding='utf-8').replace(
         'wechat-native:29391', 'matrix-bridges:29391'), 10001)
-    # Candidate only: do not let the normal start command select this file.
-    write(runtime / 'compose.yaml', alternative)
-
-
+    return compose_model
 
 
 def configure(runtime, settings):
@@ -423,7 +439,6 @@ def configure(runtime, settings):
     state_directory(synapse, 991)
     config['synapse']['app_service_config_files'] = ['/data/' + name for name, _ in registrations.values()]
     config['synapse']['public_baseurl'] = tokens['__PUBLIC_ORIGIN__'] + '/'
-    config['synapse']['database']['args'].pop('database', None)
     config['synapse']['modules'] = [mod for mod in config['synapse'].get('modules', [])
                                     if mod.get('module') != 'history_cutoff.HistoryCutoff']
     config['synapse']['suppress_key_server_warning'] = True
@@ -471,18 +486,10 @@ def configure(runtime, settings):
     caddy = caddy.replace('^https://__SERVER_RE__:(18081|18008)$', '^' + re.escape(tokens['__PUBLIC_ORIGIN__']) + '$')
     write(state / 'Caddyfile', render(caddy, tokens), mode=0o644)
 
-    pg_init = []
-    for role in POSTGRES_ROLES:
-        secret = tokens[f'__SECRET_DB_{role.upper()}__']
-        pg_init.append(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{secret}';")
-        pg_init.append(f"CREATE DATABASE \"{role}\" OWNER \"{role}\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C';")
-    pg_init.append((SOURCE / 'authorization' / 'schema.sql').read_text(encoding='utf-8'))
-    pg_init.append('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "authorization";')
-    pg_init.append('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "authorization";')
-    write(state / 'postgres-init.sql', '\n'.join(pg_init) + '\n', 70, 0o640)
+    write(state / 'postgres-init.sql', database_init_sql(), 70, 0o640)
     write(state / 'bridge-catalog.json', bridge_catalog(runtime, settings), mode=0o644)
     write(state / 'authorization.env', '\n'.join((
-        'MATRIX_LAN_DSN=postgresql://authorization:' + tokens['__SECRET_DB_AUTHORIZATION__'] + '@db:5432/postgres',
+        'MATRIX_LAN_DSN=' + database_uri(tokens, 'postgresql'),
         'SYNAPSE_REGISTRATION_SECRET=' + tokens['__SECRET_SYNAPSE_REGISTRATION_SHARED_SECRET__'],
         'MATRIX_SERVER_NAME=' + settings['host'],
         'SYNAPSE_URL=http://synapse:8008',
@@ -495,8 +502,7 @@ def configure(runtime, settings):
                     'WHATSAPP_PROVISIONING_SECRET': config['whatsapp']['provisioning']['shared_secret'],
                     'TELEGRAM_PROVISIONING_SECRET': config['telegram']['provisioning']['shared_secret']})
     write(state / 'chat-api.env', '\n'.join(f'{k}={v}' for k, v in api_env.items()) + '\n')
-    write(runtime / 'compose.yaml', compose_spec(settings, tokens))
-    prepare_unified_layout(runtime, settings, tokens)
+    write(runtime / 'compose.yaml', prepare_unified_layout(runtime, settings, tokens))
 
 
 def compose_spec(settings, tokens):
@@ -513,9 +519,12 @@ def compose_spec(settings, tokens):
             if context in ('ok', 'vk'): context = 'social'
             srv['image'] = f'{settings["project"]}-{context}:local'
             srv['build'] = './build/' + context
-    services['db']['environment'] = {'POSTGRES_USER': 'postgres', 'POSTGRES_PASSWORD': tokens['__SECRET_POSTGRES__'], 'POSTGRES_DB': 'postgres'}
+    # Synapse refuses a database whose collation is not C, so the cluster is
+    # initialised with the C locale. The single role is the database superuser.
+    services['db']['environment'] = {'POSTGRES_USER': DB_USER, 'POSTGRES_PASSWORD': tokens['__SECRET_POSTGRES__'],
+                                     'POSTGRES_DB': DB_NAME, 'POSTGRES_INITDB_ARGS': '--encoding=UTF8 --locale=C'}
     services['db']['volumes'] = ['postgres:/var/lib/postgresql/data', './state/postgres-init.sql:/docker-entrypoint-initdb.d/10-matrix.sql:ro']
-    services['db']['healthcheck']['test'] = ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres']
+    services['db']['healthcheck']['test'] = ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', DB_USER, '-d', DB_NAME]
     services['synapse']['environment'].update({'UID': '991', 'GID': '991'})
     services['synapse']['volumes'] = ['./state/synapse:/data', './build/synapse:/data/custom_modules:ro']
     services['element']['volumes'] = ['./state/element.json:/app/config.json:ro']
@@ -554,25 +563,6 @@ def compose_spec(settings, tokens):
     return {'name': settings['project'], 'services': services, 'volumes': {k: {} for k in ('postgres','caddy_data','caddy_config')}}
 
 
-BOOTSTRAP = '''import hashlib,hmac,json,sys,urllib.request,urllib.error
-user,password,secret=json.load(sys.stdin)
-base="http://127.0.0.1:8008"
-def api(path, body=None):
-    req=urllib.request.Request(base+path,data=None if body is None else json.dumps(body).encode(),headers={"Content-Type":"application/json"})
-    with urllib.request.urlopen(req,timeout=8) as res:return json.load(res)
-login={"type":"m.login.password","identifier":{"type":"m.id.user","user":user},"password":password,"initial_device_display_name":"Matrix LAN integration"}
-try:
-    result=api("/_matrix/client/v3/login",login)
-except urllib.error.HTTPError as exc:
-    if exc.code!=403:raise
-    path="/_synapse/admin/v1/register"
-    nonce=api(path)["nonce"]
-    mac=hmac.new(secret.encode(),"\\0".join((nonce,user,password,"admin")).encode(),hashlib.sha1).hexdigest()
-    result=api(path,{"nonce":nonce,"username":user,"password":password,"admin":True,"mac":mac})
-print(json.dumps({"access_token":result["access_token"]}))
-'''
-
-
 def start(runtime, settings, auth_file):
     """Start infrastructure without manufacturing a Matrix user.
 
@@ -580,12 +570,12 @@ def start(runtime, settings, auth_file):
     registration backend is wired into the web UI. Do not create an owner here.
     """
     compose(runtime, 'config', '--quiet')
+    ensure_database(runtime)
     unified_preflight(runtime)
     compose(runtime, 'up', '-d', '--build')
     print(f'Open https://{settings["host"]}:{settings["port"]}/')
     print('Configured services started. Register or sign in from the main web interface.')
     print('Existing Matrix accounts are preserved; no owner is created automatically.')
-
 
 
 def main():

@@ -135,7 +135,7 @@
   },
   "database": {
     "type": "postgres",
-    "uri": "postgres://whatsapp:__SECRET_DB_WHATSAPP__@db:5432/whatsapp?sslmode=disable",
+    "uri": "postgres://matrix_lan:__SECRET_POSTGRES__@db:5432/matrix_lan?sslmode=disable&search_path=whatsapp",
     "max_open_conns": 5,
     "max_idle_conns": 1,
     "max_conn_idle_time": null,

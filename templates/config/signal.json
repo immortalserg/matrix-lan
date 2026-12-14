@@ -13,7 +13,7 @@
   },
   "database": {
     "type": "postgres",
-    "uri": "postgres://signal:__SECRET_DB_SIGNAL__@db:5432/signal?sslmode=disable",
+    "uri": "postgres://matrix_lan:__SECRET_POSTGRES__@db:5432/matrix_lan?sslmode=disable&search_path=signal",
     "max_open_conns": 5,
     "max_idle_conns": 1
   },

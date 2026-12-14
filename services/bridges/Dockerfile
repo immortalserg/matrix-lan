@@ -26,7 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libolm3 
 RUN pip install --no-cache-dir playwright==1.56.0 aiohttp==3.13.2 Pillow==11.3.0 psycopg2-binary==2.9.10 PyYAML==6.0.2
 COPY --from=go-build /out/ /usr/local/bin/
 # Keep Alpine executables with their original library trees. Do not overwrite
-# Ubuntu system libraries; the launcher must select the matching ELF loader.
+# Ubuntu system libraries; make-launchers.sh (below) generates a launcher for
+# each of them that selects the matching musl loader.
 COPY --from=signal / /opt/bridge-roots/signal/
 COPY --from=whatsapp / /opt/bridge-roots/whatsapp/
 COPY --from=telegram / /opt/bridge-roots/telegram/
@@ -34,12 +35,22 @@ COPY --from=instagram / /opt/bridge-roots/instagram/
 COPY --from=twitter / /opt/bridge-roots/twitter/
 COPY --from=linkedin / /opt/bridge-roots/linkedin/
 COPY --from=facebook /mautrix-meta /opt/bridge-roots/instagram/usr/bin/mautrix-facebook
+COPY bridges/make-launchers.sh /usr/local/sbin/make-launchers.sh
+# Fails the build if a bridge executable, its loader or a shared library is missing.
+RUN chmod 755 /usr/local/sbin/make-launchers.sh \
+ && make-launchers.sh whatsapp /opt/bridge-roots/whatsapp usr/bin/mautrix-whatsapp \
+ && make-launchers.sh telegram /opt/bridge-roots/telegram usr/bin/mautrix-telegram \
+ && make-launchers.sh signal /opt/bridge-roots/signal usr/bin/mautrix-signal \
+ && make-launchers.sh instagram /opt/bridge-roots/instagram usr/bin/mautrix-meta \
+ && make-launchers.sh facebook /opt/bridge-roots/instagram usr/bin/mautrix-facebook \
+ && make-launchers.sh twitter /opt/bridge-roots/twitter usr/bin/mautrix-twitter \
+ && make-launchers.sh linkedin /opt/bridge-roots/linkedin usr/bin/mautrix-linkedin
 COPY threads/*.py threads/*.js /opt/bridges/threads/
 COPY social/*.py social/*.js /opt/bridges/social/
 COPY shopping/*.py shopping/*.js /opt/bridges/shopping/
 COPY imo/*.py imo/*.js /opt/bridges/imo/
 COPY wechat/*.py /opt/bridges/wechat/
-COPY bridges/manager.py bridges/storage.py bridges/sql_storage.py /opt/bridges/
+COPY bridges/manager.py bridges/storage.py bridges/sql_storage.py bridges/pg_schema.py /opt/bridges/
 ENV PYTHONPATH=/opt/bridges
 ENV PYTHONUNBUFFERED=1
 WORKDIR /opt/bridges

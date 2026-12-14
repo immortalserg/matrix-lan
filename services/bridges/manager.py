@@ -37,20 +37,21 @@ def terminate(process):
     if hasattr(process, 'log_reader'):
         process.log_reader.join(timeout=3)
 
-# Fail closed for recognizable credential-bearing lines. Arbitrary message
-# content cannot be reliably identified by pattern matching.
-SENSITIVE = re.compile(
-    r"(?i)(authorization|bearer\s|access[_-]?token|refresh[_-]?token|"
-    r"as[_-]?token|hs[_-]?token|api[_-]?hash|api[_-]?key|password|passwd|"
-    r"cookie|secret|session[_-]?(id|token|key)|private[_-]?key|"
-    r"postgres(?:ql)?://|otpauth://|mxc://|qr[_ -]?code|"
-    r"login[_ -]?code|verification[_ -]?code)"
+# Mask the value of recognizable credentials and keep the rest of the line, so
+# bridge logs stay useful for diagnosing problems. Message content cannot be
+# reliably recognised by pattern matching and is not filtered.
+SECRET_PATTERNS = (
+    (re.compile(r"(?i)(postgres(?:ql)?://[^\s:/@]*:)[^\s@]+(@)"), r"\1[REDACTED]\2"),
+    (re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)((?:[a-z0-9_-]*)(?:token|secret|password|passwd|api[_-]?hash|api[_-]?key)"
+                r"[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(otpauth://)\S+"), r"\1[REDACTED]"),
 )
 
 def redact_line(raw):
     line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-    if SENSITIVE.search(line):
-        return "[REDACTED: potential credential]"
+    for pattern, replacement in SECRET_PATTERNS:
+        line = pattern.sub(replacement, line)
     return line
 
 def drain_output(name, stream, handler):
@@ -72,31 +73,6 @@ def drain_output(name, stream, handler):
     finally:
         handler.close()
 
-def bridge_command(argv):
-    """Use the bundled ELF interpreter for copied Alpine executables."""
-    binary = Path(argv[0])
-    roots = Path("/opt/bridge-roots")
-    if not binary.is_relative_to(roots):
-        return argv
-    root = roots / binary.relative_to(roots).parts[0]
-    if not binary.is_file():
-        raise FileNotFoundError("Bridge executable missing")
-    result = subprocess.run(["readelf", "-lW", str(binary)], capture_output=True,
-                            text=True, timeout=5, check=False)
-    if result.returncode:
-        raise OSError("Unable to inspect bridge executable")
-    match = re.search(r"Requesting program interpreter: ([^\]]+)\]", result.stdout)
-    if not match:
-        return argv
-    interpreter = Path(match.group(1))
-    if not interpreter.is_absolute() or ".." in interpreter.parts:
-        raise OSError("Invalid ELF interpreter")
-    loader = root / interpreter.relative_to("/")
-    if not loader.is_file() or not loader.resolve().is_relative_to(root.resolve()):
-        raise OSError("Bundled ELF interpreter missing or unsafe")
-    libraries = ":".join(str(root / directory) for directory in ("lib", "usr/lib", "usr/local/lib"))
-    return [str(loader), "--library-path", libraries, *argv]
-
 def launch(name, spec, env):
     directory = Path("/var/log/matrix-bridges")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -105,7 +81,7 @@ def launch(name, spec, env):
                                   encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     try:
-        process = subprocess.Popen(bridge_command(spec["argv"]), cwd=spec["cwd"], env=env,
+        process = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
     except BaseException:
@@ -370,18 +346,17 @@ def main():
 
 def preflight():
     """Check staged launch commands without starting bridges or contacting databases."""
+    import shutil
     specs = json.loads(MANIFEST.read_text())
     failed = False
     for name, spec in sorted(specs.items()):
         try:
             if not Path(spec["cwd"]).is_dir():
                 raise OSError("Working directory missing")
-            command = bridge_command(spec["argv"])
-            import shutil
-            if not shutil.which(command[0]):
+            if not shutil.which(spec["argv"][0]):
                 raise OSError("Executable missing or not executable")
             print(f"{name}: launch path OK", flush=True)
-        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, KeyError, IndexError) as exc:
             failed = True
             print(f"{name}: preflight failed: {type(exc).__name__}", flush=True)
     return 1 if failed else 0

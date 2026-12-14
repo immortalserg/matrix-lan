@@ -1,52 +1,71 @@
-# PostgreSQL consolidation audit and migration plan
+# PostgreSQL: одна роль, одна база
 
-Status: **planning / no production migration performed**.
+Статус: **реализовано для чистой установки; миграция существующих SQLite-баз не выполняется.**
 
-## Current verified storage configuration
+Matrix-LAN рассчитан на домашний сервер с домашними пользователями. Поэтому защита
+на уровне базы данных не нужна: в PostgreSQL одна роль и одна база для всех сервисов.
 
-| Component | Current database | Evidence | Proposed treatment |
-| --- | --- | --- | --- |
-| Synapse | PostgreSQL `synapse` | `templates/config/synapse.json` | Retain PostgreSQL; do not merge tables without verified schema isolation |
-| WhatsApp | PostgreSQL `whatsapp` | `templates/config/whatsapp.json` | Retain; test dedicated PostgreSQL schema |
-| Telegram | PostgreSQL `telegram` | `templates/config/telegram.json` | Retain; test dedicated PostgreSQL schema |
-| LinkedIn | PostgreSQL `linkedin` | `templates/config/linkedin.json` | Retain; test dedicated PostgreSQL schema |
-| Facebook Messenger | SQLite `/data/facebook.db` | `templates/config/facebook.json` | Test PostgreSQL backend and supported data migration |
-| Instagram | SQLite `/data/instagram.db` | `templates/config/instagram.json` | Test PostgreSQL backend and supported data migration |
-| Gmail/Matrimail | SQLite `/data/email.db` | `templates/config/email.json` | Verify exact vendored version's PostgreSQL support and migrations |
-| X, TikTok | Not yet verified in this audit | `templates/config/` and vendored sources | Inspect configuration and backend support |
-| IMO, WeChat, Threads, OK, VK, Taobao, Pinduoduo, accounts, chat-api | Not yet verified in this audit | `services/` | Inventory SQLite files, state, and session stores |
+## Схема
 
-The repository's `install.py` declares `POSTGRES_ROLES = ('synapse', 'whatsapp', 'telegram', 'linkedin')`, creates four databases and roles in `state/postgres-init.sql`, and uses the Docker volume `postgres` for database persistence. Other service data lives in `runtime/state/`.
+| Что | Где |
+| --- | --- |
+| Сервер | PostgreSQL 16, контейнер `db`, том `postgres` |
+| Роль | `matrix_lan` (единственная, суперпользователь кластера) |
+| База | `matrix_lan`, кодировка UTF8, локаль `C` (требование Synapse) |
+| Synapse | схема `public` |
+| Авторизация (`matrix_lan_*`) | схема `public` |
+| Каждый мост | своя схема: `whatsapp`, `telegram`, `linkedin`, `signal`, `facebook`, `instagram`, `twitter`, `tiktok`, `email`, `threads`, `ok`, `vk`, `taobao`, `pinduoduo`, `imo`, `wechat` |
+| IMO | внутри схемы моста дополнительно по одной схеме `imo_<hash>` на вход (учётную запись) |
 
-## Target design
+Схема выбирается так:
 
-- **One PostgreSQL server** is already in place. Prefer **one PostgreSQL cluster with separate databases and per-service roles** as the safe initial target.
-- An optional **single database** `matrix_lan` with **separate schemas** (e.g. `synapse`, `whatsapp`, `telegram`, `linkedin`, `facebook`, `instagram`, `email`) requires compatibility testing for every application. Some applications assume the default `public` schema or use unqualified table names.
-- A **single shared database role** is technically possible for compatible services, but is not recommended for production: one compromised bridge could read or modify every service's data. Prefer one role per bridge and schema-scoped grants.
-- Media files, encryption/signing keys, browser profiles, and external service sessions are **not automatically moved into PostgreSQL**. Retain and back up their filesystem storage unless application code is explicitly changed.
+- Go-мосты: параметр `search_path` в URI (`postgres://matrix_lan:…@db:5432/matrix_lan?sslmode=disable&search_path=whatsapp`).
+- Python-мосты: переменная окружения `BRIDGE_DB_SCHEMA`, модуль `services/bridges/pg_schema.py` добавляет `-c search_path=…` к параметрам соединения.
 
-## Implementation phases
+Пароль один (`__SECRET_POSTGRES__`), он попадает в конфигурации мостов, `authorization.env` и
+`unified/manager.env`. Эти файлы лежат в `runtime/state/` и не должны попадать в Git.
 
-1. **Inventory**: inspect every service's actual database driver, connection URI, migration framework, local files, and image version. Mark unsupported PostgreSQL backends explicitly.
-2. **Backup and restore rehearsal**: snapshot `runtime/state` and PostgreSQL with `pg_dump`/`pg_dumpall --globals-only`; verify a restore into an isolated Compose project.
-3. **Switch fresh-install defaults only** for bridges confirmed to support PostgreSQL, initially using independent databases to avoid table collisions.
-4. **SQLite migration**: use a supported bridge-native migration mechanism where available. Validate row counts, bridge user mapping, credentials/sessions, and bidirectional message sync. Never replace an existing SQLite file merely by changing its URI.
-5. **Optional schema consolidation**: test each bridge with an isolated PostgreSQL schema and `search_path` (or explicit schema configuration), including its automatic migrations and upgrades. Do not consolidate Synapse without documented compatibility.
-6. **Installer changes**: add opt-in storage mode and idempotent database provisioning, preserving existing `runtime/bootstrap.private.json` and all existing installs. Add preflight checks and a rollback path.
-7. **Acceptance tests**: new install, restart, upgrade, existing-data migration, attachments, login persistence, send/receive, and restore.
+## Создание схем
 
-## Non-negotiable safety requirements
+`install.py` пишет идемпотентный `state/postgres-init.sql` (схемы мостов и таблицы авторизации).
+Он выполняется:
 
-- Do not apply a new `postgres-init.sql` to an existing PostgreSQL Docker volume and expect new databases to appear; entrypoint initialization scripts run only for a fresh data directory.
-- Never remove SQLite files until migration is independently verified and a restorable backup exists.
-- Never expose PostgreSQL outside the internal Docker network by default.
-- Do not commit `runtime/`, passwords, tokens, actual sessions, media, or dumps.
-- Do not claim an SQLite bridge supports PostgreSQL without testing its exact image/source version.
+1. автоматически при первом создании тома PostgreSQL (`docker-entrypoint-initdb.d`);
+2. при каждом `start` командой `psql` внутри контейнера `db` (`ensure_database`). Это покрывает
+   тома, созданные раньше, чем появилась новая схема.
 
-## Files to update after compatibility is confirmed
+## Что проверено
 
-- `install.py` — provisioning, secrets, configuration rendering, migration orchestration.
-- `templates/config/*.json` — supported bridge database drivers and URIs.
-- `templates/services.json` — service startup dependencies and health checks.
-- `README.md` — supported database modes, backup, restore, migration and rollback.
-- New isolated tests — generated Compose validity and database isolation.
+- `install.py prepare` в тестовом каталоге: все URI используют одну роль и одну базу, нет
+  `__SECRET_DB_*`, у каждого моста своя схема (`tests/test_install_single_database.py`).
+- Живой PostgreSQL 16 с локалью `C`: init-SQL применяется дважды без ошибок; хранилища
+  Python-мостов (`DocumentStore`, `PostgresConnection`) не видят таблиц друг друга
+  (`tests/test_bridge_postgres_integration.py`).
+
+## Что не проверено
+
+- Работа Go-мостов (mautrix-*, Matrimail, matrix-tiktok) со схемой через `search_path` в URI.
+  Драйвер `lib/pq` по документации передаёт неизвестные параметры серверу как runtime-параметры,
+  но запуск каждого моста на реальной базе не выполнялся. CI проверяет только сам драйвер
+  (задание `go-search-path`).
+- PostgreSQL-режим Facebook, Instagram, X, TikTok и Gmail: конфигурация переключается на
+  PostgreSQL для чистой установки, поддержка в конкретных версиях образов не подтверждена.
+- Synapse со всеми мостами на одной базе одновременно (полный `docker compose up`).
+
+## Ограничения
+
+- Существующие SQLite-файлы не мигрируют. `sql_storage.connect` намеренно падает, если при
+  заданном PostgreSQL DSN рядом лежит старый SQLite-файл.
+- Один пароль на все сервисы: компрометация любого моста даёт доступ ко всем данным. Для
+  домашней установки это принятый компромисс.
+- Медиафайлы, ключи, браузерные профили и сессии внешних сервисов остаются в файловой системе
+  (`runtime/state/`) и в резервную копию PostgreSQL не входят.
+- `docker compose down -v` и `reinstall --yes` удаляют том `postgres` вместе со всеми данными.
+
+## Резервная копия
+
+```bash
+docker compose -f runtime/compose.yaml exec -T db pg_dump -U matrix_lan -d matrix_lan -Fc > matrix_lan.dump
+```
+
+Копируйте также `runtime/state/`. Восстановление проверяйте в отдельном проекте Compose.
