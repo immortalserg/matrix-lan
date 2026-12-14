@@ -64,23 +64,8 @@ jobs:
           docker run --rm -e SYNAPSE_SERVER_NAME=test.local -e SYNAPSE_REPORT_STATS=no -v "$RUNNER_TEMP/synapse:/data" matrixdotorg/synapse:v1.164.1 generate
           sudo sed -i '/^registration_shared_secret:/d; /^registration_shared_secret_path:/d' "$RUNNER_TEMP/synapse/homeserver.yaml"
           printf '\nregistration_shared_secret: ci-only-registration-secret\n' | sudo tee -a "$RUNNER_TEMP/synapse/homeserver.yaml" >/dev/null
-          sudo grep -q '^registration_shared_secret: ci-only-registration-secret
+          sudo grep -Fxq 'registration_shared_secret: ci-only-registration-secret' "$RUNNER_TEMP/synapse/homeserver.yaml"
           docker run -d --name matrix-lan-ci-synapse -e SYNAPSE_CONFIG_PATH=/data/homeserver.yaml -p 127.0.0.1:8008:8008 -v "$RUNNER_TEMP/synapse:/data" matrixdotorg/synapse:v1.164.1
-          for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8008/_matrix/client/versions >/dev/null; then exit 0; fi
-            sleep 2
-          done
-          exit 1
-      - name: Test live Matrix API
-        run: python -m unittest discover -s tests -p 'test_synapse_live.py' -v
-      - name: Synapse diagnostics
-        if: failure()
-        run: docker logs matrix-lan-ci-synapse || true
-      - name: Remove disposable Synapse
-        if: always()
-        run: docker rm -f matrix-lan-ci-synapse || true
- "$RUNNER_TEMP/synapse/homeserver.yaml"
-          docker run -d --name matrix-lan-ci-synapse -p 127.0.0.1:8008:8008 -v "$RUNNER_TEMP/synapse:/data" matrixdotorg/synapse:v1.164.1
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8008/_matrix/client/versions >/dev/null; then exit 0; fi
             sleep 2
