@@ -289,7 +289,8 @@ class Handler(BaseHTTPRequestHandler):
             if status != 200 or not isinstance(details, dict):
                 return self.send_json(502, {"error": "room_details_failed"})
             status, members = request(base + "/members", token=credential)
-            users = members.get("members", []) if status == 200 and isinstance(members, dict) else []
+            members_available = status == 200 and isinstance(members, dict) and isinstance(members.get("members"), list)
+            users = members["members"] if members_available else []
             if not isinstance(users, list):
                 users = []
             hints = room_platforms(users)
@@ -329,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                 "members": [v for v in users[:100] if isinstance(v, str)],
                 "members_truncated": len(users) > 100,
                 "platform_hints": room_platforms(users),
-                "members_available": status == 200,
+                "members_available": members_available,
             })
         except PermissionError:
             return self.send_json(403, {"error": "forbidden"})
