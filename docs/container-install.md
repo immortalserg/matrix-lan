@@ -2,7 +2,9 @@
 
 This method packages the **installer** into a Docker image. The Matrix-LAN
 services still run as separate containers managed by the generated Compose
-project. It does **not** convert the bridges' SQLite databases to PostgreSQL.
+project: one PostgreSQL role and database, bridges in a single `matrix-bridges`
+container (see `docs/postgresql-migration.md`). No SQLite migration is performed.
+First installation on a real machine: `docs/real-machine-test.md`.
 
 ## Prerequisites
 
@@ -14,7 +16,7 @@ grants full administrative access to the host.
 
 ```bash
 cd matrix-lan
-bash docker-install.sh prepare --host matrix.home.arpa --bind 0.0.0.0 --port 18081 --owner owner
+bash docker-install.sh prepare --host matrix.home.arpa --bind 0.0.0.0 --port 18081 
 bash docker-install.sh start
 bash docker-install.sh status
 ```
@@ -48,7 +50,7 @@ installer. This is required because the Docker daemon resolves bind mounts on
 the host, not in the installer container.
 
 Generated runtime state, PostgreSQL volumes and secrets stay on the host.
-Back them up before upgrades. This workflow does not perform SQLite migration.
+Back them up before upgrades. Read-only health checks: `bash tools/verify-install.sh`.
 
 ## Security
 
