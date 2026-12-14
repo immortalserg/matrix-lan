@@ -93,6 +93,19 @@ class AdminHistoryTests(unittest.TestCase):
             self.assertEqual(payload["candidate_accounts"], [{"bridge": "whatsapp", "login_id": "active", "status": "CONNECTED"}])
             self.assertEqual(payload["platform_hints"], ["whatsapp"])
 
+    def test_members_availability_independent_of_state(self):
+        for members, state, expected in [
+            ((200, {"members": ["@user:test.local"]}), (503, {}), True),
+            ((503, {}), (200, {"state": []}), False),
+            ((200, {"members": "invalid"}), (200, {"state": []}), False),
+        ]:
+            with self.subTest(members=members, state=state):
+                with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {}), members, state]):
+                    self.handler.admin_room_details("@user:test.local", "!room:test.local")
+                    status, payload = self.handler.send_json.call_args.args
+                    self.assertEqual(status, 200)
+                    self.assertEqual(payload["members_available"], expected)
+
     def test_allowed_room(self):
         payload = {"chunk": [{"type": "m.room.message"}], "end": "next"}
         with patch.object(api.psycopg2, "connect", return_value=self.conn), patch.object(api, "service_admin_token", return_value="internal"), patch.object(api, "request", side_effect=[(200, {"joined_rooms": ["!room:test.local"]}), (200, {"access_token": "temporary"}), (200, payload), (200, {})]) as req:
