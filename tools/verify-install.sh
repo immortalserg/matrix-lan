@@ -19,14 +19,14 @@ fail=0
 pass() { printf 'PASS  %s\n' "$1"; }
 bad()  { printf 'FAIL  %s\n' "$1"; fail=1; }
 warn() { printf 'WARN  %s\n' "$1"; }
-sql()  { "${compose[@]}" exec -T db psql -U matrix_lan -d matrix_lan -v ON_ERROR_STOP=1 -Atc "$1" 2>&1; }
+sql()  { timeout 30 "${compose[@]}" exec -T db psql -U matrix_lan -d matrix_lan -v ON_ERROR_STOP=1 -Atc "$1" </dev/null 2>&1; }
 
 # 1. Containers: every service of the project must be running (healthy where defined).
 while read -r name state health; do
   [[ -z "$name" ]] && continue
   if [[ "$state" == running && ( -z "$health" || "$health" == healthy ) ]]; then pass "container $name $state ${health}"
   else bad "container $name state=$state health=${health:-none}"; fi
-done < <("${compose[@]}" ps --format '{{.Service}} {{.State}} {{.Health}}')
+done < <(timeout 30 "${compose[@]}" ps --format '{{.Service}} {{.State}} {{.Health}}' </dev/null)
 
 # 2. One role, one database.
 roles="$(sql "SELECT string_agg(rolname, ',') FROM pg_roles WHERE rolname !~ '^pg_'")"
@@ -76,7 +76,7 @@ code="$(curl --silent --insecure --max-time 10 --resolve "$HOST:$PORT:$BIND" -o 
 [[ "$code" == 200 ]] && pass "Synapse /_matrix/client/versions HTTP 200" || bad "Synapse versions HTTP $code"
 
 # 8. Recent errors in the bridge container (secrets are masked by manager.py).
-errs="$("${compose[@]}" logs --no-color --tail 300 matrix-bridges 2>&1 | grep -c -i -E 'panic|traceback|fatal|exec format error|cannot open shared object|not found' || true)"
+errs="$(timeout 30 "${compose[@]}" logs --no-color --tail 300 matrix-bridges </dev/null 2>&1 | grep -c -i -E 'panic|traceback|fatal|exec format error|cannot open shared object|not found' || true)"
 [[ "$errs" == 0 ]] && pass "no panic/traceback/loader errors in last 300 bridge log lines" || warn "$errs suspicious lines in matrix-bridges logs: run '${compose[*]} logs --tail 300 matrix-bridges'"
 
 echo
