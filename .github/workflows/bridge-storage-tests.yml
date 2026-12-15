@@ -36,7 +36,7 @@ jobs:
       - run: python -m compileall -q install.py bridge_layout.py services
       - run: sh -n services/bridges/make-launchers.sh
       - run: python -m unittest tests/test_install_single_database.py -v
-      - run: python -m unittest tests/test_bridge_log_redaction.py tests/test_pg_schema.py -v
+      - run: python -m unittest tests/test_bridge_log_redaction.py tests/test_pg_schema.py tests/test_bridge_launch.py -v
       - name: Init SQL is idempotent on the single database
         run: |
           python -c "import install; print(install.database_init_sql())" > "$RUNNER_TEMP/init.sql"

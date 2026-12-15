@@ -233,7 +233,10 @@ def unified_process_manifest(layout, settings, tokens):
         cwd = spec['data_dir']
         env = {}
         if name in binaries:
-            argv = [binaries[name], '-c', cwd + '/config.yaml']
+            # mautrix refuses to start when any schema of the database holds Synapse
+            # tables (its check ignores search_path). One shared database makes that
+            # check meaningless, and every bridge keeps its tables in its own schema.
+            argv = [binaries[name], '-c', cwd + '/config.yaml', '--ignore-foreign-tables']
             if name == 'email':
                 env['MATRIMAIL_CURSOR_DIR'] = cwd + '/imap-cursors'
         else:

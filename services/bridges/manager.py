@@ -312,7 +312,7 @@ def main():
                     attempted[name] = generation
                 if process is None and time.monotonic() >= retry.get(name, 0):
                     try:
-                        env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ", "SSL_CERT_FILE", "PLAYWRIGHT_BROWSERS_PATH") if k in os.environ}
+                        env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ", "SSL_CERT_FILE", "PLAYWRIGHT_BROWSERS_PATH", "PYTHONPATH", "PYTHONUNBUFFERED") if k in os.environ}
                         env.update(spec.get("env", {}))
                         env["HOME"] = spec["cwd"]
                         processes[name] = launch(name, spec, env)
