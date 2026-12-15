@@ -116,6 +116,16 @@ class SingleDatabaseTests(unittest.TestCase):
         for legacy in ("mautrix-whatsapp", "mautrix-telegram", "matrix-threads", "matrix-imo"):
             self.assertNotIn(legacy, services)
 
+    def test_wechat_native_shares_bridge_network_and_listens_on_loopback(self):
+        native = self.compose["services"]["wechat-native"]
+        self.assertEqual(native["network_mode"], "service:matrix-bridges")
+        self.assertNotIn("networks", native)
+        self.assertNotIn("wechat-native", self.compose["services"]["matrix-bridges"].get("depends_on", {}))
+        toml = (self.state / "unified" / "wechat-native.toml").read_text()
+        self.assertIn('listen = "127.0.0.1:6174"', toml)
+        config = json.loads((self.state / "unified" / "wechat" / "config.json").read_text())
+        self.assertEqual(config["native_url"], "http://127.0.0.1:6174")
+
 
 if __name__ == "__main__":
     unittest.main()

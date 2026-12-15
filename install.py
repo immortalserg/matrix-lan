@@ -311,11 +311,12 @@ def prepare_unified_layout(runtime, settings, tokens):
         elif bridge in ('imo', 'wechat'):
             config = render(load(TEMPLATES / 'config' / (bridge + '.json')), tokens)
             if bridge == 'wechat':
-                config['native_url'] = 'http://wechat-native:6174'
+                # wechat-native shares the matrix-bridges network namespace and
+                # listens on loopback only (the binary refuses other addresses).
+                config['native_url'] = 'http://127.0.0.1:6174'
                 config['native_key_file'] = '/run/secrets/wechat-api-token'
                 native = (TEMPLATES / 'wechat-native.toml').read_text(encoding='utf-8')
-                write(target / 'wechat-native.toml',
-                      native.replace('127.0.0.1:6174', '0.0.0.0:6174'), 10001)
+                write(target / 'wechat-native.toml', native, 10001)
             write(directory / 'config.json', config, 10001)
     caddy = (runtime / 'state' / 'Caddyfile').read_text(encoding='utf-8')
     write(target / 'Caddyfile', layout.rewrite_upstreams(caddy), 10001)
@@ -396,7 +397,11 @@ def prepare_unified_layout(runtime, settings, tokens):
             for mount in services['wechat-native']['volumes']
         ]
         unified['volumes'].append('./state/wechat-token:/run/secrets/wechat-api-token:ro')
-        unified['depends_on']['wechat-native'] = {'condition': 'service_started'}
+        native = services['wechat-native']
+        native['network_mode'] = 'service:matrix-bridges'
+        native['depends_on'] = {'matrix-bridges': {'condition': 'service_started'}}
+        for key in ('networks', 'ports', 'expose', 'hostname'):
+            native.pop(key, None)
     if 'matrix-accounts' in services:
         accounts = load(runtime / 'state' / 'accounts' / 'config.json')
         for bridge, entry in accounts['bridges'].items():
