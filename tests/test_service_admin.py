@@ -116,7 +116,8 @@ class AdminHistoryTests(unittest.TestCase):
             self.assertTrue(req.call_args_list[2].args[0].startswith("/_matrix/client/v3/rooms/"))
             self.assertEqual(req.call_args_list[2].kwargs["token"], "temporary")
             req.assert_called_with("/_matrix/client/v3/logout", {}, token="temporary")
-            self.assertIn("admin_read_messages", self.cur.execute.call_args.args[1])
+            executed = " ".join(str(call.args[0]) for call in self.cur.execute.call_args_list)
+            self.assertNotIn("matrix_lan_audit", executed)
 
 if __name__ == "__main__":
     unittest.main()

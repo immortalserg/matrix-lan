@@ -23,14 +23,13 @@
   "database": {
     "name": "psycopg2",
     "args": {
-      "user": "synapse",
-      "password": "__SECRET_DB_SYNAPSE__",
-      "database": "synapse",
+      "user": "matrix_lan",
+      "password": "__SECRET_POSTGRES__",
       "host": "db",
       "port": 5432,
       "cp_min": 5,
       "cp_max": 10,
-      "dbname": "synapse"
+      "dbname": "matrix_lan"
     }
   },
   "log_config": "/data/log.yaml",

@@ -1,10 +1,12 @@
--- Matrix-LAN authorization schema for web-first registration.
--- Apply transactionally. Registration API must serialize bootstrap using
--- pg_advisory_xact_lock and create the Synapse account safely.
+-- Matrix-LAN authorization schema (home installation).
+-- Idempotent: safe to apply on every start. Lives in the default "public"
+-- schema of the shared matrix_lan database, next to Synapse.
+-- Roles: 'superuser' (the first registered user) and 'user'. Ownership of
+-- bridge accounts is enforced by application APIs, not by PostgreSQL roles.
 BEGIN;
 CREATE TABLE IF NOT EXISTS matrix_lan_users (
     mxid TEXT PRIMARY KEY,
-    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','admin','superuser')),
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','superuser')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -29,16 +31,6 @@ CREATE TABLE IF NOT EXISTS matrix_lan_registration_invites (
 CREATE INDEX IF NOT EXISTS matrix_lan_invites_active_idx
     ON matrix_lan_registration_invites(expires_at)
     WHERE consumed_at IS NULL AND revoked_at IS NULL;
-CREATE TABLE IF NOT EXISTS matrix_lan_audit (
-    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    actor_mxid TEXT NOT NULL,
-    target_mxid TEXT NOT NULL,
-    action TEXT NOT NULL,
-    old_role TEXT,
-    new_role TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS matrix_lan_audit_created_idx ON matrix_lan_audit(created_at DESC);
 CREATE TABLE IF NOT EXISTS matrix_lan_bridge_settings (
     bridge TEXT PRIMARY KEY,
     desired_enabled BOOLEAN NOT NULL,
@@ -56,7 +48,8 @@ CREATE TABLE IF NOT EXISTS matrix_lan_telegram_credentials (
     api_id BIGINT NOT NULL CHECK (api_id > 0 AND api_id <= 2147483647),
     api_hash TEXT NOT NULL CHECK (api_hash ~ '^[a-fA-F0-9]{32}$'),
     updated_by TEXT NOT NULL REFERENCES matrix_lan_users(mxid),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    applied_at TIMESTAMPTZ
 );
 CREATE TABLE IF NOT EXISTS matrix_lan_bridge_restart (
     bridge TEXT PRIMARY KEY,
@@ -65,22 +58,18 @@ CREATE TABLE IF NOT EXISTS matrix_lan_bridge_restart (
     requested_by TEXT NOT NULL REFERENCES matrix_lan_users(mxid),
     requested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-ALTER TABLE matrix_lan_telegram_credentials
-    ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;
--- Native login identifiers are scoped to a bridge. Ownership is enforced
--- by application APIs, not by per-user PostgreSQL roles.
+-- Native login identifiers are scoped to a bridge.
 CREATE TABLE IF NOT EXISTS matrix_lan_bridge_accounts (
     bridge TEXT NOT NULL,
     login_id TEXT NOT NULL,
     owner_mxid TEXT NOT NULL REFERENCES matrix_lan_users(mxid),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    account_status TEXT NOT NULL DEFAULT 'unknown',
+    status_checked_at TIMESTAMPTZ,
     PRIMARY KEY (bridge, login_id),
     CHECK (length(bridge) BETWEEN 1 AND 64),
     CHECK (length(login_id) BETWEEN 1 AND 1024)
 );
 CREATE INDEX IF NOT EXISTS matrix_lan_bridge_accounts_owner_idx
     ON matrix_lan_bridge_accounts(owner_mxid, bridge);
-ALTER TABLE matrix_lan_bridge_accounts ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'unknown';
-ALTER TABLE matrix_lan_bridge_accounts ADD COLUMN IF NOT EXISTS status_checked_at TIMESTAMPTZ;
-
 COMMIT;

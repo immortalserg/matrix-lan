@@ -46,11 +46,6 @@ def bootstrap_first_user(conn, mxid):
             "INSERT INTO matrix_lan_bootstrap(singleton, owner_mxid) VALUES (TRUE, %s)",
             (mxid,),
         )
-        cur.execute(
-            "INSERT INTO matrix_lan_audit(actor_mxid,target_mxid,action,new_role) "
-            "VALUES (%s,%s,'bootstrap','superuser')",
-            (mxid, mxid),
-        )
 
 
 def create_invite(conn, actor_mxid, *, hours=24):
@@ -69,11 +64,6 @@ def create_invite(conn, actor_mxid, *, hours=24):
             "INSERT INTO matrix_lan_registration_invites"
             "(token_hash,created_by,expires_at) VALUES (%s,%s,%s)",
             (digest, actor_mxid, expiry),
-        )
-        cur.execute(
-            "INSERT INTO matrix_lan_audit(actor_mxid,target_mxid,action) "
-            "VALUES (%s,%s,'invite.create')",
-            (actor_mxid, actor_mxid),
         )
     return token
 
@@ -95,7 +85,7 @@ def redeem_invite(conn, token, verified_mxid):
         if not cur.fetchone()[0]:
             raise RegistrationError("First user must complete bootstrap registration")
         cur.execute(
-            "SELECT id,created_by FROM matrix_lan_registration_invites "
+            "SELECT id FROM matrix_lan_registration_invites "
             "WHERE token_hash=%s AND consumed_at IS NULL AND revoked_at IS NULL "
             "AND expires_at > now() FOR UPDATE",
             (digest,),
@@ -103,7 +93,7 @@ def redeem_invite(conn, token, verified_mxid):
         row = cur.fetchone()
         if not row:
             raise RegistrationError("Invalid or expired invitation")
-        invite_id, issuer = row
+        invite_id = row[0]
         cur.execute(
             "INSERT INTO matrix_lan_users(mxid,role) VALUES (%s,'user')",
             (verified_mxid,),
@@ -112,11 +102,6 @@ def redeem_invite(conn, token, verified_mxid):
             "UPDATE matrix_lan_registration_invites SET consumed_at=now(),consumed_by=%s "
             "WHERE id=%s",
             (verified_mxid, invite_id),
-        )
-        cur.execute(
-            "INSERT INTO matrix_lan_audit(actor_mxid,target_mxid,action,new_role) "
-            "VALUES (%s,%s,'invite.redeem','user')",
-            (issuer, verified_mxid),
         )
 
 
@@ -140,7 +125,7 @@ def change_role(conn, actor_mxid, target_mxid, new_role):
     The advisory lock serializes all role transitions, preventing concurrent
     demotions from independently observing another superuser.
     """
-    if new_role not in ("user", "admin", "superuser"):
+    if new_role not in ("user", "superuser"):
         raise RegistrationError("Invalid role")
     if not isinstance(target_mxid, str) or not target_mxid.startswith("@"):
         raise RegistrationError("Invalid Matrix user ID")
@@ -164,10 +149,5 @@ def change_role(conn, actor_mxid, target_mxid, new_role):
         cur.execute(
             "UPDATE matrix_lan_users SET role=%s, updated_at=now() WHERE mxid=%s",
             (new_role, target_mxid),
-        )
-        cur.execute(
-            "INSERT INTO matrix_lan_audit(actor_mxid,target_mxid,action,old_role,new_role) "
-            "VALUES (%s,%s,'role.change',%s,%s)",
-            (actor_mxid, target_mxid, old_role, new_role),
         )
         return True
