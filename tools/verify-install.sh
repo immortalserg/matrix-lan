@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Read-only checks of a running Matrix-LAN installation on a real machine.
-# Usage: bash tools/verify-install.sh   (from the repository root, after `start`)
+# Usage: sudo bash tools/verify-install.sh   (runtime/ is root-only; run after `start`)
 # Prints one line per check: PASS / FAIL / WARN. Exit code 1 if any FAIL.
 set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 RUNTIME="$ROOT/runtime"
+if [[ ! -r "$RUNTIME/bootstrap.private.json" ]]; then
+  if [[ -d "$RUNTIME" && $EUID -ne 0 ]]; then
+    echo "runtime/ is private (owned by root, mode 0700): run with sudo: sudo bash tools/verify-install.sh" >&2
+  else
+    echo "runtime/ not found: run prepare and start first" >&2
+  fi
+  exit 2
+fi
 [[ -f "$RUNTIME/compose.yaml" ]] || { echo "runtime/compose.yaml not found: run prepare/start first" >&2; exit 2; }
 compose=(docker compose --project-directory "$RUNTIME" -f "$RUNTIME/compose.yaml")
 fail=0

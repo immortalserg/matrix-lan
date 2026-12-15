@@ -50,7 +50,7 @@ installer. This is required because the Docker daemon resolves bind mounts on
 the host, not in the installer container.
 
 Generated runtime state, PostgreSQL volumes and secrets stay on the host.
-Back them up before upgrades. Read-only health checks: `bash tools/verify-install.sh`.
+Back them up before upgrades. Read-only health checks: `sudo bash tools/verify-install.sh`.
 
 ## Security
 

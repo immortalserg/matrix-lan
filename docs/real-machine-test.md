@@ -28,7 +28,7 @@ bash docker-install.sh unified-preflight
 bash docker-install.sh start
 
 # 4. Автоматические проверки (только чтение)
-bash tools/verify-install.sh
+sudo bash tools/verify-install.sh
 ```
 
 Если шаг 2 или 3 упал, пришли последние 50 строк вывода и
@@ -42,7 +42,7 @@ bash tools/verify-install.sh
 4. В админке включить WhatsApp и подключить аккаунт по QR. В схеме `whatsapp` должны появиться таблицы:
    `docker compose ... exec db psql -U matrix_lan -d matrix_lan -c '\dt whatsapp.*'`.
 5. Повторить для Telegram (нужны API ID и API Hash), затем для остальных мостов по одному.
-6. Перезапуск: `docker compose ... restart matrix-bridges`, затем снова `tools/verify-install.sh`.
+6. Перезапуск: `docker compose ... restart matrix-bridges`, затем снова `sudo bash tools/verify-install.sh`.
 7. Бэкап: `docker compose ... exec -T db pg_dump -U matrix_lan matrix_lan | gzip > matrix_lan.sql.gz`.
 
 ## Что считать успехом
